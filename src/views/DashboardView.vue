@@ -21,6 +21,7 @@ import {
 
 // ============ 【新增】导入待办汇总组件 ============
 import TodoSummary from '../components/TodoSummary.vue'
+import { setPendingAudioFile } from '../lib/pendingAudio'
 
 const router = useRouter()
 const tasks = ref<Task[]>([])
@@ -86,34 +87,13 @@ function triggerImport() {
 }
 
 // ===== 【修改】文件选择处理 =====
-async function onFileSelected(e: Event) {
+function onFileSelected(e: Event) {
   const input = e.target as HTMLInputElement
   if (!input.files?.length) return
   const file = input.files[0]
   
-  // 方法1：使用 sessionStorage 存储文件（推荐）
-  try {
-    // 将文件转换为 Base64 存储（适用于小文件，< 5MB）
-    const reader = new FileReader()
-    reader.onload = () => {
-      const base64 = reader.result as string
-      sessionStorage.setItem('pendingAudioFile', base64)
-      sessionStorage.setItem('pendingAudioFileName', file.name)
-      sessionStorage.setItem('pendingAudioFileSize', file.size.toString())
-      router.push('/new')
-    }
-    reader.readAsDataURL(file)
-  } catch (error) {
-    console.error('读取文件失败:', error)
-    // 降级方案：只传递文件名
-    router.push({ 
-      path: '/new', 
-      query: { 
-        file: file.name, 
-        size: file.size.toString() 
-      } 
-    })
-  }
+  setPendingAudioFile(file)
+  router.push('/new')
   
   // 重置 input，允许重复选择同一文件
   input.value = ''
