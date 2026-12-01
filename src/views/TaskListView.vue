@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { supabase, formatDateTime, formatDuration, STATUS_LABELS, type Task, type Project, type TaskStatus } from '../lib/supabase'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -66,6 +66,10 @@ const filteredTasks = computed(() => {
 })
 
 const totalPages = computed(() => Math.ceil(filteredTasks.value.length / pageSize) || 1)
+watch([searchQuery, statusFilter, projectFilter, sortBy], () => {
+  currentPage.value = 1
+  selectedIds.value.clear()
+})
 const pagedTasks = computed(() => {
   const start = (currentPage.value - 1) * pageSize
   return filteredTasks.value.slice(start, start + pageSize)
@@ -90,17 +94,28 @@ function toggleSelectAll() {
 
 async function deleteTask(id: string) {
   if (!confirm('确定要删除这个任务吗？')) return
-  await supabase.from('tasks').delete().eq('id', id)
+  const { error } = await supabase.from('tasks').delete().eq('id', id)
+  if (error) {
+    alert(`删除失败：${error.message}`)
+    return
+  }
   tasks.value = tasks.value.filter(t => t.id !== id)
+  selectedIds.value.delete(id)
+  currentPage.value = Math.min(currentPage.value, totalPages.value)
 }
 
 async function batchDelete() {
   if (selectedIds.value.size === 0) return
   if (!confirm(`确定要删除选中的 ${selectedIds.value.size} 个任务吗？`)) return
   const ids = Array.from(selectedIds.value)
-  await supabase.from('tasks').delete().in('id', ids)
+  const { error } = await supabase.from('tasks').delete().in('id', ids)
+  if (error) {
+    alert(`批量删除失败：${error.message}`)
+    return
+  }
   tasks.value = tasks.value.filter(t => !selectedIds.value.has(t.id))
   selectedIds.value.clear()
+  currentPage.value = Math.min(currentPage.value, totalPages.value)
 }
 
 async function reprocess(id: string) {
@@ -163,23 +178,24 @@ onMounted(loadData)
     <div class="filters-bar">
       <div class="search-box">
         <Search :size="16" class="search-icon" />
-        <input v-model="searchQuery" type="text" placeholder="搜索任务标题或关键词..." />
+        <input v-model="searchQuery" type="search" aria-label="搜索任务" placeholder="搜索任务标题或关键词..." />
       </div>
 
       <div class="filter-group">
         <div class="select-wrapper">
-          <select v-model="statusFilter" class="filter-select">
+          <select v-model="statusFilter" class="filter-select" aria-label="按状态筛选">
             <option value="">全部状态</option>
             <option value="queued">待处理</option>
             <option value="transcribing">处理中</option>
             <option value="completed">已完成</option>
             <option value="failed">失败</option>
+            <option value="cancelled">已取消</option>
           </select>
           <ChevronDown :size="14" class="select-arrow" />
         </div>
 
         <div class="select-wrapper">
-          <select v-model="projectFilter" class="filter-select">
+          <select v-model="projectFilter" class="filter-select" aria-label="按项目筛选">
             <option value="">全部项目</option>
             <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
           </select>
@@ -187,7 +203,7 @@ onMounted(loadData)
         </div>
 
         <div class="select-wrapper">
-          <select v-model="sortBy" class="filter-select">
+          <select v-model="sortBy" class="filter-select" aria-label="排序方式">
             <option value="created_desc">创建时间↓</option>
             <option value="created_asc">创建时间↑</option>
             <option value="duration_desc">录音时长↓</option>
@@ -206,14 +222,14 @@ onMounted(loadData)
 
       <div v-else-if="pagedTasks.length === 0" class="empty-state">
         <FileText :size="40" />
-        <p>没有找到匹配的任务</p>
+        <p>{{ tasks.length ? '没有找到匹配的任务，请调整筛选条件' : '还没有任务，点击“新建任务”开始吧' }}</p>
       </div>
 
       <table v-else class="data-table">
         <thead>
           <tr>
             <th class="col-check">
-              <button class="check-btn" @click="toggleSelectAll">
+              <button class="check-btn" :aria-label="allSelected ? '取消选择本页任务' : '选择本页任务'" @click="toggleSelectAll">
                 <component :is="allSelected ? CheckSquare : Square" :size="16" />
               </button>
             </th>
@@ -228,7 +244,7 @@ onMounted(loadData)
         <tbody>
           <tr v-for="task in pagedTasks" :key="task.id">
             <td class="col-check">
-              <button class="check-btn" @click="toggleSelect(task.id)">
+              <button class="check-btn" :aria-label="selectedIds.has(task.id) ? `取消选择${task.title}` : `选择${task.title}`" @click="toggleSelect(task.id)">
                 <component :is="selectedIds.has(task.id) ? CheckSquare : Square" :size="16" />
               </button>
             </td>
@@ -284,11 +300,11 @@ onMounted(loadData)
         </button>
       </div>
       <div class="pagination">
-        <button class="page-btn" :disabled="currentPage <= 1" @click="currentPage--">
+        <button class="page-btn" aria-label="上一页" :disabled="currentPage <= 1" @click="currentPage--">
           <ChevronLeft :size="16" />
         </button>
         <span class="page-info">{{ currentPage }} / {{ totalPages }}</span>
-        <button class="page-btn" :disabled="currentPage >= totalPages" @click="currentPage++">
+        <button class="page-btn" aria-label="下一页" :disabled="currentPage >= totalPages" @click="currentPage++">
           <ChevronRight :size="16" />
         </button>
       </div>
