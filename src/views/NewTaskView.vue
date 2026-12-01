@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watch, nextTick } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
   supabase, formatFileSize, formatDuration,
   getCurrentUser, uploadPrivateAudio,
   type Project, type Template,
 } from '../lib/supabase'
+import { takePendingAudioFile } from '../lib/pendingAudio'
 import {
   Upload,
   Mic,
@@ -24,8 +25,7 @@ import {
 
 const router = useRouter()
 const route = useRoute()
-const pendingAudioFile = ref<{ base64: string; name: string; size: number } | null>(null)
-const audioFileLoaded = ref(false)
+const importedFile = ref<File | null>(null)
 
 const mode = ref<'import' | 'record'>('import')
 const projects = ref<Project[]>([])
@@ -81,89 +81,20 @@ watch(() => route.query, (q) => {
 }, { immediate: true })
 
 
-// ============ 【新增】从 sessionStorage 读取待导入文件 ============
 function loadPendingAudio() {
-  try {
-    const base64 = sessionStorage.getItem('pendingAudioFile')
-    const name = sessionStorage.getItem('pendingAudioFileName')
-    const size = sessionStorage.getItem('pendingAudioFileSize')
-    
-    if (base64 && name && size) {
-      pendingAudioFile.value = { base64, name, size: parseInt(size) }
-      
-      // 自动填充标题（去掉扩展名）
-      if (!title.value) {
-        const titleWithoutExt = name.replace(/\.[^.]+$/, '')
-        title.value = titleWithoutExt
-      }
-      
-      audioFileLoaded.value = true
-      
-      // 将 Base64 转为 File 对象
-      convertBase64ToFile(base64, name)
-    }
-  } catch (error) {
-    console.error('读取待导入文件失败:', error)
-  }
-}
-
-function convertBase64ToFile(base64: string, fileName: string) {
-  try {
-    const match = base64.match(/^data:([^;]+);base64,(.+)$/)
-    if (!match) return
-    
-    const mimeType = match[1]
-    const base64Data = match[2]
-    const binaryString = atob(base64Data)
-    const bytes = new Uint8Array(binaryString.length)
-    for (let i = 0; i < binaryString.length; i++) {
-      bytes[i] = binaryString.charCodeAt(i)
-    }
-    const blob = new Blob([bytes], { type: mimeType })
-    const fileObj = new File([blob], fileName, { type: mimeType })
-    
-    // ============ 【关键修复】赋值 ============
-    file.value = fileObj
-    console.log('✅ file.value 已赋值:', file.value?.name, '大小:', file.value?.size)
-    
-    // ============ 【新增】读取文件时长 ============
-    const audio = new Audio()
-    audio.preload = 'metadata'
-    audio.src = URL.createObjectURL(fileObj)
-    audio.onloadedmetadata = () => {
-      fileDuration.value = audio.duration || 0
-      console.log('🎵 文件时长:', fileDuration.value)
-      // ============ 【新增】时长获取后再次检查 ============
-      console.log('📊 hasAudio 最终值:', hasAudio.value)
-    }
-    audio.onerror = () => {
-      console.error('❌ 音频加载失败:', audio.error)
-    }
-    
+  const pending = takePendingAudioFile()
+  if (!pending) return
+  handleFile(pending)
+  if (file.value) {
+    importedFile.value = pending
     mode.value = 'import'
-    console.log('📋 模式切换到: import')
-    
-    // ============ 【新增】强制触发响应式更新 ============
-    // 触发计算属性重新计算
-    nextTick(() => {
-      console.log('📊 nextTick 后 hasAudio:', hasAudio.value)
-      console.log('📊 file.value:', file.value)
-    })
-    
-  } catch (error) {
-    console.error('❌ 转换文件失败:', error)
   }
 }
 
-// ============ 【新增】清除待导入文件 ============
 function clearPendingAudio() {
-  sessionStorage.removeItem('pendingAudioFile')
-  sessionStorage.removeItem('pendingAudioFileName')
-  sessionStorage.removeItem('pendingAudioFileSize')
-  pendingAudioFile.value = null
-  audioFileLoaded.value = false
+  importedFile.value = null
+  removeFile()
 }
-
 
 async function loadData() {
   const [projRes, tplRes] = await Promise.all([
@@ -197,6 +128,7 @@ function handleFile(f: File) {
     fileError.value = `文件过大 (${formatFileSize(f.size)})，最大支持 500MB`
     return
   }
+  importedFile.value = null
   file.value = f
   if (!title.value) title.value = f.name.replace(/\.[^.]+$/, '')
 
@@ -209,6 +141,7 @@ function handleFile(f: File) {
 }
 
 function removeFile() {
+  importedFile.value = null
   file.value = null
   fileDuration.value = 0
   fileError.value = ''
@@ -399,7 +332,7 @@ async function startProcessing() {
     }
 
     // ============ 【修复】清除缓存，重置状态，跳转一次 ============
-    clearPendingAudio()
+    importedFile.value = null
     creating.value = false
     router.push(`/tasks/${data.id}/process`)
     
@@ -422,12 +355,12 @@ onMounted(() => {
       <h1>新建录音任务</h1>
       <p>导入音频文件或实时录音，AI 将自动转写并生成纪要</p>
     </div>
-    <div v-if="audioFileLoaded && pendingAudioFile" class="file-loaded-banner">
+    <div v-if="importedFile" class="file-loaded-banner">
       <div class="banner-content">
         <span class="banner-icon">📁</span>
         <span class="banner-text">
-          已导入音频：<strong>{{ pendingAudioFile.name }}</strong>
-          （{{ (pendingAudioFile.size / 1024 / 1024).toFixed(2) }} MB）
+          已导入音频：<strong>{{ importedFile.name }}</strong>
+          （{{ (importedFile.size / 1024 / 1024).toFixed(2) }} MB）
         </span>
         <button class="banner-remove" @click="clearPendingAudio">✕</button>
       </div>
