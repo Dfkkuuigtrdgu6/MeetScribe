@@ -81,39 +81,6 @@ function getSpeakerColor(speaker: string | null, index: number): string {
   return speakerColors[index % speakerColors.length]
 }
 
-// ===== 【新增】切换单个待办状态 =====
-const toggleTodoStatus = async (todo: any) => {
-  if (!minutes.value) return
-  
-  try {
-    // 切换本地状态
-    todo.done = !todo.done
-    
-    // 更新数据库
-    const updatedTodos = minutes.value.todos.map((t: any) => {
-      if (t.id === todo.id) {
-        return { ...t, done: todo.done }
-      }
-      return t
-    })
-    
-    const { error } = await supabase
-      .from('minutes')
-      .update({ todos: updatedTodos })
-      .eq('id', minutes.value.id)
-    
-    if (error) throw error
-    
-    // 更新本地 minutes 对象
-    minutes.value.todos = updatedTodos
-    
-  } catch (error) {
-    console.error('更新待办状态失败:', error)
-    // 回滚
-    todo.done = !todo.done
-  }
-}
-
 async function loadData() {
   loading.value = true
   const [taskRes, segRes, minRes] = await Promise.all([

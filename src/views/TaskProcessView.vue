@@ -6,9 +6,7 @@ import StatusBadge from '../components/StatusBadge.vue'
 import {
   CheckCircle2,
   Loader2,
-  Upload,
   AudioLines,
-  Users,
   FileText,
   ArrowLeft,
   AlertCircle,
@@ -184,7 +182,7 @@ const pollStatus = async () => {
       // router.push(`/tasks/${taskId}`)
       return
     } 
-    else if (data.status === 'failed') {
+    else if (data.status === 'failed' || data.status === 'cancelled') {
       errorMessage.value = data.error_message || '处理失败，请重试'
       isError.value = true
       if (pollTimer) {
@@ -211,7 +209,7 @@ async function cancelTask() {
   try {
     await supabase
       .from('tasks')
-      .update({ status: 'completed', updated_at: new Date().toISOString() })
+      .update({ status: 'cancelled', updated_at: new Date().toISOString() })
       .eq('id', props.id)
     
     // 清除轮询

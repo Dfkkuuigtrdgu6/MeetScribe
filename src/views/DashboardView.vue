@@ -28,7 +28,6 @@ const templates = ref<Template[]>([])
 const projects = ref<Project[]>([])
 const loading = ref(true)
 const fileInput = ref<HTMLInputElement | null>(null)
-const selectedFile = ref<File | null>(null)
 
 const today = new Date()
 const greeting = computed(() => {
@@ -119,27 +118,6 @@ async function onFileSelected(e: Event) {
   // 重置 input，允许重复选择同一文件
   input.value = ''
 }
-
-// ===== 【新增】从 sessionStorage 获取待导入文件 =====
-function getPendingFile(): { base64: string; name: string; size: number } | null {
-  const base64 = sessionStorage.getItem('pendingAudioFile')
-  const name = sessionStorage.getItem('pendingAudioFileName')
-  const size = sessionStorage.getItem('pendingAudioFileSize')
-  
-  if (base64 && name && size) {
-    return { base64, name, size: parseInt(size) }
-  }
-  return null
-}
-
-// ===== 【新增】清除待导入文件缓存 =====
-function clearPendingFile() {
-  sessionStorage.removeItem('pendingAudioFile')
-  sessionStorage.removeItem('pendingAudioFileName')
-  sessionStorage.removeItem('pendingAudioFileSize')
-}
-
-
 
 function quickStartInterview() {
   router.push({ path: '/new', query: { mode: 'record' } })

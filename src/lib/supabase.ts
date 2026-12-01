@@ -6,7 +6,7 @@ const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey)
 
-export type TaskStatus = 'queued' | 'uploading' | 'transcribing' | 'segmenting' | 'summarizing' | 'completed' | 'failed'
+export type TaskStatus = 'queued' | 'uploading' | 'transcribing' | 'segmenting' | 'summarizing' | 'completed' | 'failed' | 'cancelled'
 
 export interface Task {
   id: string
@@ -108,6 +108,7 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
   summarizing: '提炼中',
   completed: '已完成',
   failed: '失败',
+  cancelled: '已取消',
 }
 
 export const STATUS_COLORS: Record<TaskStatus, string> = {
@@ -118,6 +119,7 @@ export const STATUS_COLORS: Record<TaskStatus, string> = {
   summarizing: 'blue',
   completed: 'green',
   failed: 'red',
+  cancelled: 'gray',
 }
 
 export function formatDuration(seconds: number): string {

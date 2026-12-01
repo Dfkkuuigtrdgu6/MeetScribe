@@ -14,7 +14,7 @@ const colorMap: Record<string, { bg: string; text: string; dot: string }> = {
 function getColor() {
   if (props.status === 'completed') return colorMap.green
   if (props.status === 'failed') return colorMap.red
-  if (props.status === 'queued') return colorMap.gray
+  if (props.status === 'queued' || props.status === 'cancelled') return colorMap.gray
   return colorMap.blue
 }
 </script>
