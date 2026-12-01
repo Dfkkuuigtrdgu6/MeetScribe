@@ -109,9 +109,9 @@ async function reprocess(id: string) {
 }
 
 async function cancelTask(id: string) {
-  await supabase.from('tasks').update({ status: 'completed', updated_at: new Date().toISOString() }).eq('id', id)
+  await supabase.from('tasks').update({ status: 'cancelled', updated_at: new Date().toISOString() }).eq('id', id)
   const t = tasks.value.find(x => x.id === id)
-  if (t) t.status = 'completed'
+  if (t) t.status = 'cancelled'
 }
 
 function exportTask(task: Task) {
