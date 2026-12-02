@@ -2,7 +2,7 @@
 import { ref, computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { signIn, signUp } from '../lib/supabase'
-import { AudioLines, Mail, Lock, Loader2, AlertCircle, ArrowRight } from 'lucide-vue-next'
+import { AudioLines, Mail, Lock, Loader2, AlertCircle, ArrowRight, Eye, EyeOff } from 'lucide-vue-next'
 
 const router = useRouter()
 const route = useRoute()
@@ -13,6 +13,8 @@ const password = ref('')
 const confirmPassword = ref('')
 const loading = ref(false)
 const errorMsg = ref('')
+const showPassword = ref(false)
+const showConfirmPassword = ref(false)
 
 const isLogin = computed(() => mode.value === 'login')
 
@@ -54,10 +56,13 @@ async function submit() {
   }
 }
 
-function switchMode() {
-  mode.value = isLogin.value ? 'register' : 'login'
+function setMode(nextMode: 'login' | 'register') {
+  if (mode.value === nextMode) return
+  mode.value = nextMode
   errorMsg.value = ''
   confirmPassword.value = ''
+  showPassword.value = false
+  showConfirmPassword.value = false
 }
 </script>
 
@@ -73,30 +78,38 @@ function switchMode() {
       </div>
 
       <div class="tabs">
-        <button :class="{ active: isLogin }" @click="switchMode()">登录</button>
-        <button :class="{ active: !isLogin }" @click="switchMode()">注册</button>
+        <button type="button" :class="{ active: isLogin }" :aria-pressed="isLogin" @click="setMode('login')">登录</button>
+        <button type="button" :class="{ active: !isLogin }" :aria-pressed="!isLogin" @click="setMode('register')">注册</button>
       </div>
 
-      <div v-if="errorMsg" class="error-banner">
+      <div v-if="errorMsg" class="error-banner" role="alert">
         <AlertCircle :size="16" />
         {{ errorMsg }}
       </div>
 
       <form class="form" @submit.prevent="submit">
         <label class="field">
-          <Mail :size="16" class="field-icon" />
-          <input v-model="email" type="email" placeholder="邮箱地址" autocomplete="email" />
+          <Mail :size="16" class="field-icon" aria-hidden="true" />
+          <input v-model="email" type="email" aria-label="邮箱地址" placeholder="邮箱地址" autocomplete="email" />
         </label>
 
-        <label class="field">
-          <Lock :size="16" class="field-icon" />
-          <input v-model="password" type="password" placeholder="密码" autocomplete="current-password" />
-        </label>
+        <div class="field password-field">
+          <Lock :size="16" class="field-icon" aria-hidden="true" />
+          <input v-model="password" :type="showPassword ? 'text' : 'password'" aria-label="密码" placeholder="密码" :autocomplete="isLogin ? 'current-password' : 'new-password'" />
+          <button type="button" class="visibility-btn" :aria-label="showPassword ? '隐藏密码' : '显示密码'" :aria-pressed="showPassword" @click="showPassword = !showPassword">
+            <EyeOff v-if="showPassword" :size="18" aria-hidden="true" />
+            <Eye v-else :size="18" aria-hidden="true" />
+          </button>
+        </div>
 
-        <label v-if="!isLogin" class="field">
-          <Lock :size="16" class="field-icon" />
-          <input v-model="confirmPassword" type="password" placeholder="确认密码" autocomplete="new-password" />
-        </label>
+        <div v-if="!isLogin" class="field password-field">
+          <Lock :size="16" class="field-icon" aria-hidden="true" />
+          <input v-model="confirmPassword" :type="showConfirmPassword ? 'text' : 'password'" aria-label="确认密码" placeholder="确认密码" autocomplete="new-password" />
+          <button type="button" class="visibility-btn" :aria-label="showConfirmPassword ? '隐藏确认密码' : '显示确认密码'" :aria-pressed="showConfirmPassword" @click="showConfirmPassword = !showConfirmPassword">
+            <EyeOff v-if="showConfirmPassword" :size="18" aria-hidden="true" />
+            <Eye v-else :size="18" aria-hidden="true" />
+          </button>
+        </div>
 
         <button class="submit-btn" type="submit" :disabled="loading">
           <Loader2 v-if="loading" :size="18" class="spin" />
@@ -109,7 +122,7 @@ function switchMode() {
 
       <p class="hint">
         {{ isLogin ? '还没有账号？' : '已有账号？' }}
-        <button class="link" @click="switchMode">{{ isLogin ? '立即注册' : '去登录' }}</button>
+        <button type="button" class="link" @click="setMode(isLogin ? 'register' : 'login')">{{ isLogin ? '立即注册' : '去登录' }}</button>
       </p>
     </div>
   </div>
@@ -232,6 +245,36 @@ function switchMode() {
   font-size: 14px;
   color: var(--color-text, #0f172a);
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.password-field input {
+  padding-right: 52px;
+}
+
+.visibility-btn {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text-secondary, #64748b);
+}
+
+.visibility-btn:hover {
+  background: var(--color-gray-100, #f1f5f9);
+}
+
+.visibility-btn:focus-visible,
+.tabs button:focus-visible,
+.link:focus-visible,
+.submit-btn:focus-visible {
+  outline: 3px solid #3b82f6;
+  outline-offset: 2px;
 }
 
 .field input:focus {
