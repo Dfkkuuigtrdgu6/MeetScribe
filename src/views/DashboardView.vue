@@ -16,7 +16,7 @@ import {
   ArrowRight,
   Cpu,
   Brain,
-  CircleCheck,
+  AlertCircle,
 } from 'lucide-vue-next'
 
 // ============ 【新增】导入待办汇总组件 ============
@@ -28,6 +28,7 @@ const tasks = ref<Task[]>([])
 const templates = ref<Template[]>([])
 const projects = ref<Project[]>([])
 const loading = ref(true)
+const loadError = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 
 const today = new Date()
@@ -71,15 +72,25 @@ const templateIcons: Record<string, any> = {
 
 async function loadData() {
   loading.value = true
-  const [tasksRes, templatesRes, projectsRes] = await Promise.all([
-    supabase.from('tasks').select('*, project:projects(*), template:templates(*), task_tags(tag:tags(*))').order('created_at', { ascending: false }),
-    supabase.from('templates').select('*').order('created_at'),
-    supabase.from('projects').select('*').order('created_at'),
-  ])
-  tasks.value = tasksRes.data || []
-  templates.value = templatesRes.data || []
-  projects.value = projectsRes.data || []
-  loading.value = false
+  loadError.value = ''
+  try {
+    const [tasksRes, templatesRes, projectsRes] = await Promise.all([
+      supabase.from('tasks').select('*, project:projects(*), template:templates(*), task_tags(tag:tags(*))').order('created_at', { ascending: false }),
+      supabase.from('templates').select('*').order('created_at'),
+      supabase.from('projects').select('*').order('created_at'),
+    ])
+    if (tasksRes.error || templatesRes.error || projectsRes.error) {
+      throw tasksRes.error || templatesRes.error || projectsRes.error
+    }
+    tasks.value = tasksRes.data || []
+    templates.value = templatesRes.data || []
+    projects.value = projectsRes.data || []
+  } catch (error) {
+    console.error('首页数据加载失败:', error)
+    loadError.value = '数据暂时无法加载，请检查网络后重试。'
+  } finally {
+    loading.value = false
+  }
 }
 
 function triggerImport() {
@@ -125,13 +136,11 @@ onMounted(loadData)
           <Cpu :size="16" />
           <span class="model-label">ASR</span>
           <span class="model-name">SenseVoiceSmall</span>
-          <CircleCheck :size="14" class="ready" />
         </div>
         <div class="model-item">
           <Brain :size="16" />
           <span class="model-label">LLM</span>
           <span class="model-name">Qwen3-8B</span>
-          <CircleCheck :size="14" class="ready" />
         </div>
       </div>
     </div>
@@ -152,6 +161,12 @@ onMounted(loadData)
       </button>
     </div>
 
+    <div v-if="loadError" class="load-error" role="alert">
+      <AlertCircle :size="20" aria-hidden="true" />
+      <span>{{ loadError }}</span>
+      <button type="button" class="retry-btn" :disabled="loading" @click="loadData">重新加载</button>
+    </div>
+
     <!-- Stats cards -->
     <div class="stats-row">
       <div class="stat-card">
@@ -159,7 +174,7 @@ onMounted(loadData)
           <Clock :size="22" />
         </div>
         <div class="stat-info">
-          <span class="stat-value">{{ todayCount }}</span>
+          <span class="stat-value">{{ loading || loadError ? '—' : todayCount }}</span>
           <span class="stat-label">今日任务数</span>
         </div>
       </div>
@@ -168,7 +183,7 @@ onMounted(loadData)
           <ListTodo :size="22" />
         </div>
         <div class="stat-info">
-          <span class="stat-value">{{ pendingCount }}</span>
+          <span class="stat-value">{{ loading || loadError ? '—' : pendingCount }}</span>
           <span class="stat-label">待处理 / 处理中</span>
         </div>
       </div>
@@ -177,7 +192,7 @@ onMounted(loadData)
           <Archive :size="22" />
         </div>
         <div class="stat-info">
-          <span class="stat-value">{{ completedCount }}</span>
+          <span class="stat-value">{{ loading || loadError ? '—' : completedCount }}</span>
           <span class="stat-label">已归档任务</span>
         </div>
       </div>
@@ -198,17 +213,22 @@ onMounted(loadData)
         <div class="skeleton-card" v-for="i in 3" :key="i" />
       </div>
 
+      <div v-else-if="loadError" class="empty-state">
+        <AlertCircle :size="40" class="empty-icon" />
+        <p>最近任务暂时无法显示</p>
+      </div>
+
       <div v-else-if="recentTasks.length === 0" class="empty-state">
         <FileText :size="40" class="empty-icon" />
         <p>还没有任务，点击上方按钮创建一个吧</p>
       </div>
 
       <div v-else class="task-grid">
-        <div
+        <router-link
           v-for="task in recentTasks"
           :key="task.id"
           class="task-card"
-          @click="router.push(`/tasks/${task.id}`)"
+          :to="`/tasks/${task.id}`"
         >
           <div class="task-card-top">
             <h3 class="task-title">{{ task.title }}</h3>
@@ -224,7 +244,7 @@ onMounted(loadData)
               {{ formatDuration(task.audio_duration) }}
             </span>
           </div>
-        </div>
+        </router-link>
       </div>
     </div>
 
@@ -315,10 +335,6 @@ onMounted(loadData)
   font-size: 12px;
 }
 
-.ready {
-  color: var(--color-success-500);
-}
-
 .action-row {
   display: flex;
   gap: 12px;
@@ -356,6 +372,37 @@ onMounted(loadData)
 
 .action-btn.primary:hover {
   box-shadow: 0 4px 16px rgba(59, 130, 246, 0.4);
+}
+
+.load-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px 16px;
+  margin-bottom: 24px;
+  border: 1px solid var(--color-error-100);
+  border-radius: var(--radius-md);
+  background: var(--color-error-50);
+  color: var(--color-error-600);
+  font-size: 14px;
+}
+
+.load-error span {
+  flex: 1;
+}
+
+.retry-btn {
+  padding: 8px 12px;
+  margin-left: auto;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-error-600);
+  font-weight: 600;
+}
+
+.retry-btn:hover {
+  background: var(--color-error-100);
 }
 
 .stats-row {
@@ -510,6 +557,15 @@ onMounted(loadData)
   box-shadow: var(--shadow-lg);
   transform: translateY(-3px);
   border-color: var(--color-primary-200);
+}
+
+.task-card:focus-visible,
+.retry-btn:focus-visible,
+.action-btn:focus-visible,
+.see-all:focus-visible,
+.template-card:focus-visible {
+  outline: 3px solid var(--color-primary-500);
+  outline-offset: 3px;
 }
 
 .task-card-top {
