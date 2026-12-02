@@ -23,6 +23,7 @@ const router = useRouter()
 const tasks = ref<Task[]>([])
 const projects = ref<Project[]>([])
 const loading = ref(true)
+const loadError = ref('')
 
 const searchQuery = ref('')
 const statusFilter = ref<TaskStatus | ''>('')
@@ -156,13 +157,21 @@ async function batchExport() {
 
 async function loadData() {
   loading.value = true
-  const [tasksRes, projectsRes] = await Promise.all([
-    supabase.from('tasks').select('*, project:projects(*), task_tags(tag:tags(*))').order('created_at', { ascending: false }),
-    supabase.from('projects').select('*').order('name'),
-  ])
-  tasks.value = tasksRes.data || []
-  projects.value = projectsRes.data || []
-  loading.value = false
+  loadError.value = ''
+  try {
+    const [tasksRes, projectsRes] = await Promise.all([
+      supabase.from('tasks').select('*, project:projects(*), task_tags(tag:tags(*))').order('created_at', { ascending: false }),
+      supabase.from('projects').select('*').order('name'),
+    ])
+    if (tasksRes.error || projectsRes.error) throw tasksRes.error || projectsRes.error
+    tasks.value = tasksRes.data || []
+    projects.value = projectsRes.data || []
+  } catch (error) {
+    console.error('任务列表加载失败:', error)
+    loadError.value = '任务暂时无法加载，请检查网络后重试。'
+  } finally {
+    loading.value = false
+  }
 }
 
 onMounted(loadData)
@@ -221,15 +230,21 @@ onMounted(loadData)
       </div>
     </div>
 
-    <div v-if="!loading" class="filter-summary" aria-live="polite">
+    <div v-if="!loading && !loadError" class="filter-summary" aria-live="polite">
       <span>显示 {{ filteredTasks.length }} / {{ tasks.length }} 个任务</span>
-      <button v-if="hasActiveFilters" type="button" class="clear-filters" @click="clearFilters">清空筛选</button>
+      <button v-if="hasActiveFilters && pagedTasks.length" type="button" class="clear-filters" @click="clearFilters">清空筛选</button>
     </div>
 
     <!-- Table -->
     <div class="table-container">
       <div v-if="loading" class="loading">
         <div class="skeleton-row" v-for="i in 5" :key="i" />
+      </div>
+
+      <div v-else-if="loadError" class="empty-state" role="alert">
+        <FileText :size="40" />
+        <p>{{ loadError }}</p>
+        <button type="button" class="clear-filters" @click="loadData">重新加载</button>
       </div>
 
       <div v-else-if="pagedTasks.length === 0" class="empty-state">
