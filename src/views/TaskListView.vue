@@ -28,6 +28,13 @@ const searchQuery = ref('')
 const statusFilter = ref<TaskStatus | ''>('')
 const projectFilter = ref<string>('')
 const sortBy = ref<'created_desc' | 'created_asc' | 'duration_desc' | 'status'>('created_desc')
+const hasActiveFilters = computed(() => Boolean(searchQuery.value || statusFilter.value || projectFilter.value))
+
+function clearFilters() {
+  searchQuery.value = ''
+  statusFilter.value = ''
+  projectFilter.value = ''
+}
 
 const selectedIds = ref<Set<string>>(new Set())
 const currentPage = ref(1)
@@ -214,6 +221,11 @@ onMounted(loadData)
       </div>
     </div>
 
+    <div v-if="!loading" class="filter-summary" aria-live="polite">
+      <span>显示 {{ filteredTasks.length }} / {{ tasks.length }} 个任务</span>
+      <button v-if="hasActiveFilters" type="button" class="clear-filters" @click="clearFilters">清空筛选</button>
+    </div>
+
     <!-- Table -->
     <div class="table-container">
       <div v-if="loading" class="loading">
@@ -223,6 +235,7 @@ onMounted(loadData)
       <div v-else-if="pagedTasks.length === 0" class="empty-state">
         <FileText :size="40" />
         <p>{{ tasks.length ? '没有找到匹配的任务，请调整筛选条件' : '还没有任务，点击“新建任务”开始吧' }}</p>
+        <button v-if="hasActiveFilters" type="button" class="clear-filters" @click="clearFilters">清空筛选</button>
       </div>
 
       <table v-else class="data-table">
@@ -249,9 +262,9 @@ onMounted(loadData)
               </button>
             </td>
             <td>
-              <span class="task-title-cell" @click="router.push(`/tasks/${task.id}`)">
+              <router-link class="task-title-cell" :to="`/tasks/${task.id}`">
                 {{ task.title }}
-              </span>
+              </router-link>
             </td>
             <td>
               <span v-if="task.project" class="project-tag" :style="{ background: task.project.color + '15', color: task.project.color }">
@@ -399,6 +412,33 @@ onMounted(loadData)
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.filter-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.clear-filters {
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--color-primary-50);
+  color: var(--color-primary-600);
+  font-weight: 600;
+}
+
+.clear-filters:hover {
+  background: var(--color-primary-100);
+}
+
+.clear-filters:focus-visible,
+.task-title-cell:focus-visible {
+  outline: 3px solid var(--color-primary-500);
+  outline-offset: 3px;
 }
 
 .select-wrapper {
