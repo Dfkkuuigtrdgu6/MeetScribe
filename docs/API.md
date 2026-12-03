@@ -1,6 +1,8 @@
 # Edge Function 接口文档
 
-后端已完成两个 Edge Function：`transcribe`（语音转文字）和 `summarize`（生成会议纪要）。前端在 `TaskProcessView.vue` 里把当前的 mock 逻辑替换成调用这两个接口即可。
+后端已完成两个 Edge Function：`transcribe`（语音转文字）和 `summarize`（生成会议纪要）。前端在 `TaskProcessView.vue` 中通过 `supabase.functions.invoke()` 调用这两个接口。
+
+> 受 Supabase Edge Function 约 150 秒请求空闲超时限制，产品侧限制**单次音频最长 2 分钟**；录音达到 2 分钟会自动停止并提示分段录制，新建页上传超过 2 分钟的音频会被拒绝。
 
 ## 接口地址
 
@@ -42,13 +44,15 @@ const { data, error } = await supabase.functions.invoke('transcribe', {
 
 同时 `tasks.status = 'failed'`，`tasks.error_message` 会写入错误原因。
 
-**耗时**：30 秒 - 5 分钟（取决于音频长度，1 分钟音频约 30-60 秒完成）。
+如果任务不是 `queued`（已在处理、已完成或已取消），接口返回 HTTP 409，不会重复提交识别任务；任务被取消后，进度与状态更新都会停止，不会把 `cancelled` 覆盖成 `summarizing` 或 `failed`。
+
+**耗时**：30 秒 - 约 130 秒（1 分钟音频通常 30-60 秒完成）。函数内部最多轮询 26 次、每次 5 秒，超过则返回失败并提示缩短音频。
 
 ## 2. summarize（生成会议纪要）
 
 **作用**：读取 `transcript_segments`，拼接转录文本，调 DeepSeek 生成结构化纪要 JSON，写入 `minutes` 表，最后把 `tasks.status` 更新为 `completed`。
 
-**前置条件**：必须在 `transcribe` 成功后（`tasks.status = 'summarizing'`）才能调用。
+**前置条件**：必须在 `transcribe` 成功后（`tasks.status = 'summarizing'`）才能调用。状态不是 `summarizing` 或任务已取消时返回 HTTP 409。
 
 **调用**：
 
@@ -73,69 +77,45 @@ const { data, error } = await supabase.functions.invoke('summarize', {
 }
 ```
 
-**失败返回**：同 transcribe，`tasks.status = 'failed'`。
+**失败返回**：同 transcribe，`tasks.status = 'failed'`；已取消的任务不会被改成 `failed`。
 
 **耗时**：10-30 秒。
 
 ## 3. 推荐的前端调用流程
 
-因为处理时间比较长（可能几分钟），**不要 await 整个流程阻塞用户**。推荐用"触发 + 轮询"模式：
+处理时间最长约 2 分钟，**不要 await 整个流程阻塞用户**。当前 `TaskProcessView.vue` 已采用"触发 + 轮询"模式：
 
 ```javascript
-// 用户点"开始处理"后：
-
-// 1. 触发 transcribe，不 await（fire and forget）
-supabase.functions.invoke('transcribe', { body: { task_id } })
-  .then(({ error }) => {
-    if (error) console.error('transcribe 失败:', error)
-    // 不用做别的，pollStatus 会感知到状态变化
-  })
-
-// 2. 保留现有的 pollStatus() 每 2 秒查 tasks 表
-//    根据 tasks.status 判断当前进度：
-//    - 'transcribing' → 显示"识别中"
-//    - 'summarizing' → 转录完成，此时前端主动触发 summarize
-//    - 'completed' → 全部完成，跳转到详情页
-//    - 'failed' → 显示错误，读 tasks.error_message
-
-// 3. 在 pollStatus 里检测到 status 变成 'summarizing' 时，触发 summarize
-function pollStatus() {
-  // ... 现有代码 ...
-  if (data.status === 'summarizing' && !summarizeTriggered) {
-    summarizeTriggered = true  // 用一个标志防止重复触发
-    supabase.functions.invoke('summarize', { body: { task_id } })
-      .then(({ error }) => {
-        if (error) console.error('summarize 失败:', error)
-      })
-  }
-  if (data.status === 'completed') {
-    // 跳转到详情页
-    router.push(`/tasks/${task_id}`)
-  }
-  if (data.status === 'failed') {
-    // 显示错误提示，读 data.error_message
-  }
+// 1. 仅在任务状态为 queued 时触发 transcribe，不 await（fire and forget）
+if (task.status === 'queued') {
+  supabase.functions.invoke('transcribe', { body: { task_id } })
+    .then(({ error }) => {
+      if (error) console.warn('transcribe 调用失败:', error)
+    })
 }
+
+// 2. 每 2 秒轮询 tasks 表，最多 90 次（约 180 秒）
+//    - queued → 触发 transcribe
+//    - transcribing → 继续轮询
+//    - summarizing → 触发 summarize（最多重试 2 次，间隔 5 秒）
+//    - completed → 加载 segments，结束轮询
+//    - failed → 展示 error_message，结束轮询
+//    - cancelled → 展示"任务已取消"，结束轮询
+
+// 3. 已处于 transcribing / summarizing 的页面刷新后只恢复进度并轮询，
+//    不再重复调用 transcribe，避免同一任务被多个请求重复处理。
 ```
 
-## 4. 需要删掉的旧代码
+## 4. 已知限制
 
-`TaskProcessView.vue` 里以下三个函数是 mock 逻辑，可以全部删掉：
+- **时长限制**：单次音频最长 2 分钟。录音到 2 分钟自动停止；上传超过 2 分钟的文件会被前端拒绝，并提示分段录制。
+- **平台超时**：Supabase Edge Function 请求空闲超时约 150 秒，`transcribe` 内部轮询上限约 130 秒，超时后任务会写为 `failed`，由前端提示重试。
+- **触发链**：`transcribe` 完成后不会自动触发 `summarize`，需要前端轮询到 `summarizing` 后主动触发。以后可改为数据库触发器自动串联。
+- **JWT 校验**：当前部署时关闭了 JWT 验证（`--no-verify-jwt`），任何知道 URL 的人都能触发。属于第二批待修复项，上线前需要打开并做用户归属校验。
+- **取消**：取消是"尽力而为"。若第三方识别请求已经发出，无法撤回，但后续进度与状态写入会跳过 `cancelled` 任务，不会覆盖取消状态。
 
-- `simulateProgress()`
-- `generateMockSegments()`
-- `generateMockMinutes()`
-
-`startProcessing()` 函数里的 `simulateProgress()` 调用要替换成上面第 3 节的真实调用。
-
-## 5. 已知限制
-
-- **超时**：Paraformer 轮询上限约 10 分钟，超长音频（>1 小时）可能失败。当前场景够用。
-- **触发链**：`transcribe` 完成后不会自动触发 `summarize`，需要前端手动串联（依赖 pollStatus 感知状态变化后主动触发）。以后可优化为数据库触发器自动串联。
-- **JWT 校验**：当前部署时关闭了 JWT 验证（`--no-verify-jwt`），任何知道 URL 的人都能触发。MVP 阶段可接受，上线前需要打开并做用户身份校验。
-
-## 6. 调试
+## 5. 调试
 
 - **看日志**：Supabase 控制台 → Edge Functions → 选中函数 → Logs 标签，能看到实时输出的 `console.log`
 - **看数据库**：Table Editor → tasks / transcript_segments / minutes 表可以直接看写入结果
-- **重试**：两个函数都是幂等的（会先删旧数据再插入），同一个 task_id 反复调没问题
+- **重试**：在任务详情页点"重新处理"会把任务重置为 `queued` 再走完整流程；不要绕过状态机直接重复调用 `transcribe`，非 `queued` 状态会返回 409。

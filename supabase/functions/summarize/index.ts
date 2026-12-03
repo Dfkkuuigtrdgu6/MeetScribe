@@ -1,7 +1,6 @@
 import { corsHeaders } from '../_shared/cors.ts'
 import { createAdminClient } from '../_shared/supabaseClient.ts'
 
-// 沿用你 Postman 里调好的 system prompt
 const SYSTEM_PROMPT = `你是一位专业的会议纪要助手。用户会给你一段音频转录文本（可能是会议、访谈、播客或任何口语内容）。请你分析内容，提炼出结构化纪要，并**严格**按照以下 JSON 格式返回，不要输出任何 JSON 以外的文字：
 
 {
@@ -32,20 +31,41 @@ Deno.serve(async (req) => {
     return new Response('ok', { headers: corsHeaders })
   }
 
+  let taskId: string | null = null
+
   try {
-    const { task_id } = await req.json()
-    if (!task_id) {
+    // 请求体只解析一次，catch 里直接复用 taskId
+    const body = await req.json()
+    taskId = body?.task_id ?? null
+    if (!taskId) {
       return jsonResponse({ error: 'task_id is required' }, 400)
     }
 
-    console.log(`[summarize] 开始处理任务: ${task_id}`)
+    console.log(`[summarize] 开始处理任务: ${taskId}`)
     const supabase = createAdminClient()
 
-    // 1. 读取该任务的所有转录片段
+    // 1. 校验任务状态，防止重复生成或对已取消任务继续写库
+    const { data: task, error: taskErr } = await supabase
+      .from('tasks')
+      .select('status')
+      .eq('id', taskId)
+      .single()
+
+    if (taskErr || !task) {
+      throw new Error(`任务不存在或读取失败: ${taskErr?.message}`)
+    }
+    if (task.status === 'cancelled') {
+      return jsonResponse({ error: '任务已取消', task_id: taskId }, 409)
+    }
+    if (task.status !== 'summarizing') {
+      return jsonResponse({ error: '任务状态不允许生成纪要', task_id: taskId }, 409)
+    }
+
+    // 2. 读取该任务的所有转录片段
     const { data: segments, error: segErr } = await supabase
       .from('transcript_segments')
       .select('text, speaker')
-      .eq('task_id', task_id)
+      .eq('task_id', taskId)
       .order('start_time', { ascending: true })
 
     if (segErr) {
@@ -55,19 +75,25 @@ Deno.serve(async (req) => {
       throw new Error('该任务没有转录内容，请先完成转录')
     }
 
-    // 2. 拼接完整转录文本
+    // 3. 拼接完整转录文本
     const fullText = segments
       .map((s) => (s.speaker ? `${s.speaker}: ${s.text}` : s.text))
       .join('\n')
     console.log(`[summarize] 转录文本长度: ${fullText.length} 字`)
 
-    // 3. 更新进度
-    await supabase
+    // 4. 更新进度；若任务已取消则停止
+    const { data: progressRows } = await supabase
       .from('tasks')
       .update({ progress: 80, current_step: 'summarizing', updated_at: new Date().toISOString() })
-      .eq('id', task_id)
+      .eq('id', taskId)
+      .neq('status', 'cancelled')
+      .select('id')
 
-    // 4. 调 DeepSeek 提炼纪要（对应 Postman 请求 3）
+    if (!progressRows || progressRows.length === 0) {
+      return jsonResponse({ error: '任务已取消', task_id: taskId }, 409)
+    }
+
+    // 5. 调 DeepSeek 提炼纪要
     const deepseekKey = Deno.env.get('DEEPSEEK_API_KEY')!
     const chatRes = await fetch('https://api.deepseek.com/chat/completions', {
       method: 'POST',
@@ -98,38 +124,46 @@ Deno.serve(async (req) => {
     }
     console.log(`[summarize] DeepSeek 返回，tokens: ${chatJson.usage?.total_tokens}`)
 
-    // 5. 解析 DeepSeek 返回的 JSON 字符串
-    let minutesData: {
-      summary: string
-      key_points: any[]
-      todos: any[]
-      decisions: any[]
-    }
+    // 6. 解析 DeepSeek 返回的 JSON 字符串
+    let minutesData: any
     try {
       minutesData = JSON.parse(content)
-    } catch (e) {
+    } catch (_) {
       throw new Error(`DeepSeek 返回的 JSON 无法解析: ${content.slice(0, 200)}`)
     }
 
-    // 6. 先删旧的纪要（支持重试）
-    await supabase.from('minutes').delete().eq('task_id', task_id)
+    // 统一字段类型，避免模型返回非数组时前端渲染报错
+    const summaryText = typeof minutesData.summary === 'string' ? minutesData.summary : ''
+    const keyPoints = Array.isArray(minutesData.key_points) ? minutesData.key_points : []
+    const todos = Array.isArray(minutesData.todos) ? minutesData.todos : []
+    const decisions = Array.isArray(minutesData.decisions) ? minutesData.decisions : []
 
-    // 7. 写入 minutes 表
+    // 7. 写库前再检查一次取消状态
+    const { data: current } = await supabase
+      .from('tasks')
+      .select('status')
+      .eq('id', taskId)
+      .single()
+    if (current?.status === 'cancelled') {
+      return jsonResponse({ error: '任务已取消', task_id: taskId }, 409)
+    }
+
+    // 8. 先删旧的纪要（支持重试），再写入
+    await supabase.from('minutes').delete().eq('task_id', taskId)
     const { error: insertErr } = await supabase.from('minutes').insert({
-      task_id,
-      summary: minutesData.summary || '',
-      key_points: minutesData.key_points || [],
-      todos: minutesData.todos || [],
-      decisions: minutesData.decisions || [],
+      task_id: taskId,
+      summary: summaryText,
+      key_points: keyPoints,
+      todos,
+      decisions,
     })
     if (insertErr) {
       throw new Error(`写入纪要失败: ${insertErr.message}`)
     }
 
-    // 8. 更新 tasks 表：任务完成
-    const summaryPreview = (minutesData.summary || '').slice(0, 100) +
-      (minutesData.summary?.length > 100 ? '...' : '')
-    await supabase
+    // 9. 更新 tasks 表：任务完成；已取消则回滚为未完成状态，不覆盖 cancelled
+    const summaryPreview = summaryText.slice(0, 100) + (summaryText.length > 100 ? '...' : '')
+    const { data: doneRows, error: doneErr } = await supabase
       .from('tasks')
       .update({
         status: 'completed',
@@ -138,39 +172,48 @@ Deno.serve(async (req) => {
         summary_preview: summaryPreview,
         updated_at: new Date().toISOString(),
       })
-      .eq('id', task_id)
+      .eq('id', taskId)
+      .neq('status', 'cancelled')
+      .select('id')
 
-    console.log(`[summarize] 完成`)
+    if (doneErr) throw new Error(`更新任务状态失败: ${doneErr.message}`)
+    if (!doneRows || doneRows.length === 0) {
+      return jsonResponse({ error: '任务已取消', task_id: taskId }, 409)
+    }
+
+    console.log('[summarize] 完成')
 
     return jsonResponse({
       message: 'summarization complete',
-      task_id,
-      summary_length: minutesData.summary?.length ?? 0,
-      key_points_count: minutesData.key_points?.length ?? 0,
-      todos_count: minutesData.todos?.length ?? 0,
-      decisions_count: minutesData.decisions?.length ?? 0,
+      task_id: taskId,
+      summary_length: summaryText.length,
+      key_points_count: keyPoints.length,
+      todos_count: todos.length,
+      decisions_count: decisions.length,
     })
-
   } catch (err) {
-    console.error('[summarize] 错误:', err)
+    const message = err instanceof Error ? err.message : String(err)
+    console.error('[summarize] 错误:', message)
 
-    // 出错时把任务状态标记为 failed，方便前端展示
-    try {
-      const { task_id } = await req.clone().json().catch(() => ({ task_id: null }))
-      if (task_id) {
+    // 出错时把任务状态标记为 failed；任务已取消则不改
+    if (taskId) {
+      try {
         const supabase = createAdminClient()
         await supabase
           .from('tasks')
           .update({
             status: 'failed',
-            error_message: err.message || 'Unknown error',
+            error_message: message || 'Unknown error',
             updated_at: new Date().toISOString(),
           })
-          .eq('id', task_id)
+          .eq('id', taskId)
+          .neq('status', 'cancelled')
+      } catch (_) {
+        // 忽略清理时的错误
       }
-    } catch (_) { /* 忽略清理时的错误 */ }
+    }
 
-    return jsonResponse({ error: err.message || 'Unknown error' }, 500)
+    return jsonResponse({ error: message || 'Unknown error' }, 500)
   }
 })
 

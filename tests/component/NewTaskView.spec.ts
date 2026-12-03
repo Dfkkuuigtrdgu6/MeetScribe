@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import NewTaskView from '../../src/views/NewTaskView.vue'
 import { setPendingAudioFile, takePendingAudioFile } from '../../src/lib/pendingAudio'
@@ -23,6 +23,11 @@ describe('NewTaskView', () => {
     takePendingAudioFile()
     installStorage()
     fakeClient.auth.getUser.mockResolvedValue({ data: { user: { id: 'u1', email: 'a@b.c' } }, error: null })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
   })
 
   it('拒绝不支持的文件格式', async () => {
@@ -145,5 +150,71 @@ describe('NewTaskView', () => {
       task_id: 't1',
       tag_id: 'tag1',
     })
+  })
+
+  it('音频时长超过 2 分钟时拒绝开始处理', async () => {
+    const { wrapper } = await mountNew()
+    const file = new File(['audio'], 'long.mp3', { type: 'audio/mpeg' })
+    ;(wrapper.vm as any).handleFile(file)
+    ;(wrapper.vm as any).fileDuration = 121
+
+    await (wrapper.vm as any).startProcessing()
+
+    expect((wrapper.vm as any).fileError).toContain('超过单次上限')
+    expect((wrapper.vm as any).fileError).toContain('02:00')
+    expect(fakeClient.storage.from).not.toHaveBeenCalled()
+  })
+
+  it('写任务失败会删除刚上传的音频，避免 Storage 孤儿', async () => {
+    const { wrapper } = await mountNew({ tasks: { data: null, error: { message: 'insert failed' } } })
+    const file = new File(['audio'], 'meeting.mp3', { type: 'audio/mpeg' })
+    ;(wrapper.vm as any).handleFile(file)
+
+    await (wrapper.vm as any).startProcessing()
+    await flushPromises()
+
+    const storage = fakeClient.storage.from.mock.results[0].value
+    const uploadedPath = storage.upload.mock.calls[0][0]
+    expect(storage.remove).toHaveBeenCalledWith([uploadedPath])
+    expect((wrapper.vm as any).fileError).toContain('insert failed')
+    expect((wrapper.vm as any).creating).toBe(false)
+  })
+
+  it('录音达到 2 分钟会自动停止并提示分段录制', async () => {
+    const stopTrack = vi.fn()
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: stopTrack }],
+        }),
+      },
+    })
+    vi.stubGlobal('MediaRecorder', class {
+      state = 'inactive'
+      ondataavailable: ((event: any) => void) | null = null
+      onstop: (() => void) | null = null
+      start() { this.state = 'recording' }
+      stop() { this.state = 'inactive' }
+    })
+    vi.stubGlobal('AudioContext', class {
+      createMediaStreamSource() { return { connect: vi.fn() } }
+      createAnalyser() {
+        return { fftSize: 0, frequencyBinCount: 0, getByteFrequencyData: vi.fn() }
+      }
+      close() {}
+    })
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+
+    const { wrapper } = await mountNew()
+    vi.useFakeTimers()
+    await (wrapper.vm as any).startRecording()
+    await vi.advanceTimersByTimeAsync(120000)
+
+    expect((wrapper.vm as any).isRecording).toBe(false)
+    expect((wrapper.vm as any).durationNotice).toContain('已达到单次录音上限')
+    expect((wrapper.vm as any).durationNotice).toContain('分段录制')
+    expect(stopTrack).toHaveBeenCalled()
   })
 })

@@ -3,7 +3,7 @@ import { ref, onMounted, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
   supabase, formatFileSize, formatDuration,
-  getCurrentUser, uploadPrivateAudio,
+  getCurrentUser, uploadPrivateAudio, removePrivateAudio,
   type Project, type Template,
 } from '../lib/supabase'
 import { takePendingAudioFile } from '../lib/pendingAudio'
@@ -47,6 +47,7 @@ const fileInput = ref<HTMLInputElement | null>(null)
 
 const isRecording = ref(false)
 const recordingTime = ref(0)
+const durationNotice = ref('')
 const mediaRecorder = ref<MediaRecorder | null>(null)
 const audioChunks = ref<Blob[]>([])
 const audioStream = ref<MediaStream | null>(null)
@@ -60,6 +61,9 @@ const previewAudio = ref<HTMLAudioElement | null>(null)
 const isPlaying = ref(false)
 
 const MAX_FILE_SIZE = 500 * 1024 * 1024
+// 单次音频上限 2 分钟：Supabase Edge Function 的请求空闲超时为 150 秒，
+// 当前 transcribe 采用同步轮询，音频再长就会在平台层被 504 或直接终止。
+const MAX_AUDIO_SECONDS = 2 * 60
 const ACCEPTED_FORMATS = ['mp3', 'm4a', 'wav', 'webm', 'ogg', 'flac', 'aac', 'wma']
 
 const selectedTemplateData = computed(() => templates.value.find(t => t.id === selectedTemplate.value) || null)
@@ -119,6 +123,7 @@ function onFileSelected(e: Event) {
 
 function handleFile(f: File) {
   fileError.value = ''
+  durationNotice.value = ''
   const ext = f.name.split('.').pop()?.toLowerCase() || ''
   if (!ACCEPTED_FORMATS.includes(ext)) {
     fileError.value = `不支持的格式: .${ext}，请上传 ${ACCEPTED_FORMATS.join(', ')} 格式的文件`
@@ -132,11 +137,27 @@ function handleFile(f: File) {
   file.value = f
   if (!title.value) title.value = f.name.replace(/\.[^.]+$/, '')
 
+  const objectUrl = URL.createObjectURL(f)
   const audio = new Audio()
   audio.preload = 'metadata'
-  audio.src = URL.createObjectURL(f)
+  audio.src = objectUrl
   audio.onloadedmetadata = () => {
-    fileDuration.value = audio.duration || 0
+    const seconds = Number.isFinite(audio.duration) ? audio.duration : 0
+    fileDuration.value = seconds
+    URL.revokeObjectURL(objectUrl)
+    if (seconds > MAX_AUDIO_SECONDS) {
+      file.value = null
+      importedFile.value = null
+      fileDuration.value = 0
+      if (fileInput.value) fileInput.value.value = ''
+      fileError.value = `音频时长 ${formatDuration(seconds)} 超过单次上限 ${formatDuration(MAX_AUDIO_SECONDS)}，请分段后重新上传`
+    }
+  }
+  audio.onerror = () => {
+    URL.revokeObjectURL(objectUrl)
+    file.value = null
+    fileDuration.value = 0
+    fileError.value = '无法读取音频时长，请换一个文件重试'
   }
 }
 
@@ -145,6 +166,7 @@ function removeFile() {
   file.value = null
   fileDuration.value = 0
   fileError.value = ''
+  durationNotice.value = ''
   if (fileInput.value) fileInput.value.value = ''
 }
 
@@ -183,8 +205,13 @@ async function startRecording() {
     recorder.start()
     isRecording.value = true
     recordingTime.value = 0
+    durationNotice.value = ''
     recordingTimer.value = window.setInterval(() => {
+      if (recordingTime.value >= MAX_AUDIO_SECONDS) return
       recordingTime.value++
+      if (recordingTime.value >= MAX_AUDIO_SECONDS) {
+        stopRecording(true)
+      }
     }, 1000)
 
     audioContext.value = new AudioContext()
@@ -227,15 +254,24 @@ function drawWaveform() {
   draw()
 }
 
-function stopRecording() {
+function stopRecording(autoStop = false) {
   if (mediaRecorder.value && mediaRecorder.value.state !== 'inactive') {
     mediaRecorder.value.stop()
   }
   audioStream.value?.getTracks().forEach(t => t.stop())
   isRecording.value = false
-  if (recordingTimer.value) clearInterval(recordingTimer.value)
-  if (animationId.value) cancelAnimationFrame(animationId.value)
+  if (recordingTimer.value) {
+    clearInterval(recordingTimer.value)
+    recordingTimer.value = null
+  }
+  if (animationId.value) {
+    cancelAnimationFrame(animationId.value)
+    animationId.value = null
+  }
   audioContext.value?.close()
+  if (autoStop === true) {
+    durationNotice.value = `已达到单次录音上限 ${formatDuration(MAX_AUDIO_SECONDS)}，录音已自动停止；更长的内容请分段录制。`
+  }
 }
 
 function togglePlay() {
@@ -261,28 +297,81 @@ function reRecord() {
   fileDuration.value = 0
   isPlaying.value = false
   previewAudio.value = null
+  durationNotice.value = ''
 }
 
 const creating = ref(false)
 
 
-// ============ 修复 startProcessing ============
+async function saveTaskTags(taskId: string, userId: string) {
+  for (const tagName of tags.value) {
+    try {
+      const { data: existing, error: selectError } = await supabase
+        .from('tags')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('name', tagName)
+        .maybeSingle()
+      if (selectError) throw selectError
+
+      let tagId = existing?.id
+      if (!tagId) {
+        const { data: created, error: createError } = await supabase
+          .from('tags')
+          .insert({ user_id: userId, name: tagName })
+          .select()
+          .single()
+        if (createError) {
+          // 并发下可能被其他请求先插入，再查一次即可
+          const { data: retry } = await supabase
+            .from('tags')
+            .select('id')
+            .eq('user_id', userId)
+            .eq('name', tagName)
+            .maybeSingle()
+          tagId = retry?.id
+        } else {
+          tagId = created?.id
+        }
+      }
+
+      if (tagId) {
+        const { error: linkError } = await supabase
+          .from('task_tags')
+          .insert({ task_id: taskId, tag_id: tagId })
+        if (linkError) console.warn('标签关联失败:', tagName, linkError.message)
+      }
+    } catch (tagErr) {
+      // 标签失败不应让已创建的任务整体失败
+      console.warn('标签保存失败:', tagName, tagErr)
+    }
+  }
+}
+
 async function startProcessing() {
   if (!hasAudio.value) {
     fileError.value = '请先导入音频文件或录制音频'
     return
   }
+
+  const audioDuration = fileDuration.value || recordingTime.value
+  if (audioDuration > MAX_AUDIO_SECONDS) {
+    fileError.value = `音频时长 ${formatDuration(audioDuration)} 超过单次上限 ${formatDuration(MAX_AUDIO_SECONDS)}，请分段后重新上传`
+    return
+  }
+
+  if (creating.value) return
   creating.value = true
+  let audioStoragePath: string | null = null
+
   try {
     const currentUser = await getCurrentUser()
     if (!currentUser) {
       fileError.value = '登录状态已失效，请重新登录'
-      creating.value = false
       router.push('/login')
       return
     }
 
-    let audioStoragePath: string | null = null
     if (file.value) {
       audioStoragePath = await uploadPrivateAudio(currentUser.id, file.value)
     }
@@ -296,7 +385,7 @@ async function startProcessing() {
         template_id: selectedTemplate.value || null,
         audio_file_name: audioFileName.value,
         audio_file_size: audioFileSize.value,
-        audio_duration: fileDuration.value || recordingTime.value,
+        audio_duration: audioDuration,
         audio_storage_path: audioStoragePath,
         language: language.value,
         speaker_separation: speakerSeparation.value,
@@ -308,36 +397,25 @@ async function startProcessing() {
 
     if (error) throw error
 
+    // 标签属于附加信息，失败不影响任务创建
     if (tags.value.length > 0 && data) {
-      for (const tagName of tags.value) {
-        const { data: existing } = await supabase
-          .from('tags')
-          .select('id')
-          .eq('user_id', currentUser.id)
-          .eq('name', tagName)
-          .maybeSingle()
-        let tagId = existing?.id
-        if (!tagId) {
-          const { data: newTag } = await supabase
-            .from('tags')
-            .insert({ user_id: currentUser.id, name: tagName })
-            .select()
-            .single()
-          tagId = newTag?.id
-        }
-        if (tagId) {
-          await supabase.from('task_tags').insert({ task_id: data.id, tag_id: tagId })
-        }
-      }
+      await saveTaskTags(data.id, currentUser.id)
     }
 
-    // ============ 【修复】清除缓存，重置状态，跳转一次 ============
     importedFile.value = null
-    creating.value = false
+    durationNotice.value = ''
     router.push(`/tasks/${data.id}/process`)
-    
   } catch (err: any) {
+    // 上传成功但写库失败时，清理刚上传的音频，避免 Storage 孤儿对象
+    if (audioStoragePath) {
+      try {
+        await removePrivateAudio(audioStoragePath)
+      } catch (cleanupErr) {
+        console.warn('清理孤儿音频失败:', cleanupErr)
+      }
+    }
     fileError.value = err?.message || '创建任务失败，请重试'
+  } finally {
     creating.value = false
   }
 }
@@ -418,10 +496,6 @@ onMounted(() => {
               </div>
             </template>
           </div>
-          <div v-if="fileError" class="error-banner">
-            <AlertCircle :size="16" />
-            {{ fileError }}
-          </div>
         </div>
 
         <!-- Record mode -->
@@ -430,16 +504,16 @@ onMounted(() => {
             <div class="record-btn-large" @click="startRecording">
               <Mic :size="36" />
             </div>
-            <p class="record-hint">点击开始录音</p>
+            <p class="record-hint">点击开始录音 · 单次最长 {{ formatDuration(MAX_AUDIO_SECONDS) }}</p>
           </div>
 
           <div v-if="isRecording" class="record-active">
             <canvas ref="canvasRef" class="waveform-canvas" width="400" height="120" />
             <div class="record-timer">
               <span class="recording-dot" />
-              {{ formatDuration(recordingTime) }}
+              {{ formatDuration(recordingTime) }} / {{ formatDuration(MAX_AUDIO_SECONDS) }}
             </div>
-            <button class="stop-btn" @click="stopRecording">
+            <button class="stop-btn" @click="stopRecording()">
               <Square :size="18" />
               停止录音
             </button>
@@ -464,6 +538,15 @@ onMounted(() => {
               </button>
             </div>
           </div>
+        </div>
+
+        <div v-if="fileError" class="error-banner" role="alert">
+          <AlertCircle :size="16" />
+          {{ fileError }}
+        </div>
+        <div v-if="durationNotice" class="duration-notice" role="status">
+          <AlertCircle :size="16" />
+          {{ durationNotice }}
         </div>
 
         <!-- Basic info -->
@@ -756,6 +839,19 @@ onMounted(() => {
   border: 1px solid var(--color-error-100);
   border-radius: var(--radius-sm);
   color: var(--color-error-600);
+  font-size: 13px;
+}
+
+.duration-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-top: 12px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: var(--radius-sm);
+  color: #b45309;
   font-size: 13px;
 }
 

@@ -91,4 +91,79 @@ describe('TaskProcessView', () => {
     expect((wrapper.vm as any).task.status).toBe('completed')
     expect(wrapper.find('.completed-section').exists()).toBe(true)
   })
+
+  it('刷新进入 transcribing 只恢复轮询，不重复触发 transcribe', async () => {
+    vi.useFakeTimers()
+    const { wrapper } = await mountProcess({ status: 'transcribing', progress: 30 })
+
+    expect(fakeClient.functions.invoke).not.toHaveBeenCalled()
+    expect((wrapper.vm as any).task.status).toBe('transcribing')
+    expect(wrapper.find('.step-item.active').text()).toContain('30%')
+  })
+
+  it('失败发生在第二步时，第一步已完成、第二步标红', async () => {
+    const { wrapper } = await mountProcess({
+      status: 'failed',
+      current_step: 'summarizing',
+      progress: 75,
+      error_message: 'DeepSeek 超时',
+    })
+
+    expect(wrapper.findAll('.step-item.done')).toHaveLength(1)
+    expect(wrapper.findAll('.step-item.failed')).toHaveLength(1)
+    expect(wrapper.findAll('.step-item.failed')[0].text()).toContain('失败')
+  })
+
+  it('已取消任务展示取消说明与重新处理入口', async () => {
+    const { wrapper } = await mountProcess({ status: 'cancelled' })
+
+    expect(wrapper.find('.cancelled-section').exists()).toBe(true)
+    expect(wrapper.find('.cancelled-section').text()).toContain('任务已取消')
+    expect(wrapper.find('.cancelled-section .retry-btn').text()).toContain('重新处理')
+  })
+
+  it('轮询超过 90 次会停止并提示处理超时', async () => {
+    vi.useFakeTimers()
+    const { wrapper } = await mountProcess({ status: 'transcribing', progress: 30 })
+
+    for (let i = 0; i < 90; i++) {
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+    }
+    await nextTick()
+
+    expect(wrapper.text()).toContain('处理超时')
+    expect(wrapper.find('.error-section').exists()).toBe(true)
+  })
+
+  it('取消失败时保留页面并提示错误', async () => {
+    const { wrapper, router } = await mountProcess({}, {
+      tasks: [
+        { data: makeTask({ status: 'completed' }), error: null },
+        { data: null, error: { message: 'cancel failed' } },
+      ],
+    })
+
+    await (wrapper.vm as any).cancelTask()
+    await flushPromises()
+
+    expect((wrapper.vm as any).errorMessage).toContain('取消失败')
+    expect((wrapper.vm as any).isError).toBe(true)
+    expect(router.currentRoute.value.fullPath).toBe('/tasks/t1/process')
+  })
+
+  it('重试写库失败时提示错误且不触发 transcribe', async () => {
+    const { wrapper } = await mountProcess({}, {
+      tasks: [
+        { data: makeTask({ status: 'failed', error_message: '原始错误' }), error: null },
+        { data: null, error: { message: 'retry failed' } },
+      ],
+    })
+
+    await (wrapper.vm as any).retryTask()
+    await flushPromises()
+
+    expect((wrapper.vm as any).errorMessage).toContain('重试失败')
+    expect(fakeClient.functions.invoke).not.toHaveBeenCalled()
+  })
 })

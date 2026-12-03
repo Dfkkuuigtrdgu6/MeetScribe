@@ -23,17 +23,24 @@ const segments = ref<TranscriptSegment[]>([])
 const loading = ref(true)
 const canceling = ref(false)
 
-// 【新增】进度相关的响应式变量
 const progress = ref(0)
 const statusText = ref('准备开始...')
 const errorMessage = ref('')
 const isError = ref(false)
 
-// 【新增】防止重复触发 summarize
-const summarizeTriggered = ref(false)
-
-// 【新增】轮询定时器
+// 轮询与重试上限：Edge Function 最长约 120 秒，留出 summarize 的余量
+const MAX_POLL_ATTEMPTS = 90
+const MAX_POLL_ERRORS = 5
+const MAX_SUMMARIZE_ATTEMPTS = 2
+const POLL_INTERVAL_MS = 2000
+const POLL_ERROR_INTERVAL_MS = 3000
 let pollTimer: number | null = null
+let pollAttempts = 0
+let pollErrors = 0
+let summarizeAttempts = 0
+let summarizeInFlight = false
+let lastSummarizeAt = 0
+let transcribeStarted = false
 
 const steps = [
   { key: 'transcribing', label: '语音识别', icon: AudioLines },
@@ -44,14 +51,21 @@ const stepStatuses = computed(() => {
   if (!task.value) return []
   const currentStatus = task.value.status
   const statusOrder: TaskStatus[] = ['queued', 'transcribing', 'summarizing', 'completed']
-  const currentIdx = statusOrder.indexOf(currentStatus)
 
+  if (currentStatus === 'failed') {
+    // failed 不在 statusOrder 中，必须用 current_step 判断失败发生在哪一步
+    const failedStep = task.value.current_step === 'summarizing' || (task.value.progress || 0) >= 70 ? 1 : 0
+    return steps.map((step, index) => ({
+      ...step,
+      state: index < failedStep ? 'done' : index === failedStep ? 'failed' : 'pending',
+      progress: index < failedStep ? 100 : 0,
+    }))
+  }
+  if (currentStatus === 'completed') return steps.map(step => ({ ...step, state: 'done', progress: 100 }))
+
+  const currentIdx = statusOrder.indexOf(currentStatus)
   return steps.map((step) => {
     const stepStatusIdx = statusOrder.indexOf(step.key as TaskStatus)
-    if (currentStatus === 'failed') {
-      return { ...step, state: stepStatusIdx < currentIdx ? 'done' : stepStatusIdx === currentIdx ? 'failed' : 'pending', progress: 0 }
-    }
-    if (currentStatus === 'completed') return { ...step, state: 'done', progress: 100 }
     if (stepStatusIdx < currentIdx) return { ...step, state: 'done', progress: 100 }
     if (stepStatusIdx === currentIdx) return { ...step, state: 'active', progress: task.value?.progress || 0 }
     return { ...step, state: 'pending', progress: 0 }
@@ -65,19 +79,38 @@ const isProcessing = computed(() => {
 
 // ===== 加载任务 =====
 async function loadTask() {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('tasks')
     .select('*, project:projects(*), template:templates(*)')
     .eq('id', props.id)
     .single()
-  task.value = data
-  loading.value = false
 
-  if (data?.status === 'queued' || isProcessing.value) {
-    startProcessing()
+  loading.value = false
+  if (error || !data) {
+    errorMessage.value = error?.message || '任务不存在或加载失败'
+    isError.value = true
+    return
   }
-  if (data?.status === 'completed') {
-    loadSegments()
+
+  task.value = data
+
+  if (data.status === 'queued') {
+    startProcessing()
+  } else if (data.status === 'transcribing' || data.status === 'summarizing') {
+    // 刷新页面时只恢复轮询，绝不能再触发一次 transcribe
+    progress.value = data.progress || (data.status === 'summarizing' ? 70 : 30)
+    statusText.value = data.status === 'summarizing' ? '正在生成纪要...' : '正在识别语音...'
+    pollStatus()
+  } else if (data.status === 'completed') {
+    progress.value = 100
+    statusText.value = '处理完成！'
+    await loadSegments()
+  } else if (data.status === 'failed') {
+    errorMessage.value = data.error_message || '处理过程中出现错误'
+    isError.value = true
+  } else if (data.status === 'cancelled') {
+    errorMessage.value = '任务已取消'
+    isError.value = false
   }
 }
 
@@ -91,136 +124,149 @@ async function loadSegments() {
   segments.value = data || []
 }
 
-// ===== 【核心修改】启动处理 =====
-const startProcessing = async () => {
-  // 使用 props.id 而不是 taskId
-  const taskId = props.id
-  
-  try {
-    // 重置状态
-    summarizeTriggered.value = false
-    progress.value = 10
-    statusText.value = '正在触发语音识别...'
-    
-    // 触发 transcribe Edge Function（fire and forget）
-    const { error } = await supabase.functions.invoke('transcribe', { 
-      body: { task_id: taskId } 
-    })
-    
-    if (error) {
-      console.error('transcribe 触发失败:', error)
-      errorMessage.value = '触发语音识别失败: ' + error.message
-      isError.value = true
-      return
-    }
-    
-    console.log('transcribe 已触发，开始轮询状态...')
-    // 开始轮询
-    pollStatus()
-  } catch (error) {
-    console.error('启动处理失败:', error)
-    errorMessage.value = '启动处理失败: ' + (error as Error).message
-    isError.value = true
+function clearPollTimer() {
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
   }
 }
 
-// ===== 【核心修改】轮询状态 =====
+// ===== 启动处理（只允许一次） =====
+const startProcessing = () => {
+  if (transcribeStarted) return
+  transcribeStarted = true
+
+  progress.value = 10
+  statusText.value = '正在触发语音识别...'
+  isError.value = false
+  errorMessage.value = ''
+
+  // fire-and-forget：不让页面挂在一个可能长达 120 秒的请求上
+  void supabase.functions.invoke('transcribe', {
+    body: { task_id: props.id },
+  }).then(({ error }) => {
+    if (error) console.warn('transcribe 触发返回错误:', error.message)
+  }).catch((err) => {
+    console.warn('transcribe 触发失败:', err)
+  })
+
+  pollStatus()
+}
+
+// ===== 轮询状态 =====
 const pollStatus = async () => {
   const taskId = props.id
-  
+  pollAttempts++
+
+  if (pollAttempts > MAX_POLL_ATTEMPTS) {
+    clearPollTimer()
+    errorMessage.value = '处理超时，请点击“重试”重新开始。'
+    isError.value = true
+    return
+  }
+
   try {
-    // 查询任务状态
     const { data, error } = await supabase
       .from('tasks')
-      .select('status, error_message, progress')
+      .select('status, error_message, progress, current_step')
       .eq('id', taskId)
       .single()
-    
+
     if (error) throw error
-    
-    // 更新任务对象
+    pollErrors = 0
+
     if (task.value) {
       task.value.status = data.status
       task.value.progress = data.progress || 0
       task.value.error_message = data.error_message
+      task.value.current_step = data.current_step
     }
-    
-    // 根据状态处理
+
     if (data.status === 'transcribing') {
       progress.value = 30
       statusText.value = '正在识别语音...'
-    } 
-    else if (data.status === 'summarizing') {
+    } else if (data.status === 'summarizing') {
       progress.value = 70
       statusText.value = '正在生成纪要...'
-      
-      // 检测到 summarizing 状态时，触发 summarize（只触发一次）
-      if (!summarizeTriggered.value) {
-        summarizeTriggered.value = true
-        console.log('检测到 summarizing 状态，触发 summarize...')
-        const { error: summarizeError } = await supabase.functions.invoke('summarize', { 
-          body: { task_id: taskId } 
-        })
-        if (summarizeError) {
-          console.error('summarize 触发失败:', summarizeError)
-          errorMessage.value = '触发纪要生成失败: ' + summarizeError.message
-          isError.value = true
-        }
-      }
-    } 
-    else if (data.status === 'completed') {
+      maybeTriggerSummarize(taskId, data.status)
+    } else if (data.status === 'completed') {
       progress.value = 100
       statusText.value = '处理完成！'
-      // 加载识别片段
       await loadSegments()
-      // 清除轮询
-      if (pollTimer) {
-        clearTimeout(pollTimer)
-        pollTimer = null
-      }
-      // 跳转到详情页（或者让用户手动点击查看）
-      // router.push(`/tasks/${taskId}`)
+      clearPollTimer()
       return
-    } 
-    else if (data.status === 'failed' || data.status === 'cancelled') {
+    } else if (data.status === 'failed') {
       errorMessage.value = data.error_message || '处理失败，请重试'
       isError.value = true
-      if (pollTimer) {
-        clearTimeout(pollTimer)
-        pollTimer = null
-      }
+      clearPollTimer()
+      return
+    } else if (data.status === 'cancelled') {
+      errorMessage.value = '任务已取消'
+      isError.value = false
+      clearPollTimer()
       return
     }
-    
-    // 继续轮询（如果未完成且未失败）
-    if (!['completed', 'failed'].includes(data.status)) {
-      pollTimer = setTimeout(pollStatus, 2000) as unknown as number
+
+    if (!['completed', 'failed', 'cancelled'].includes(data.status)) {
+      pollTimer = setTimeout(pollStatus, POLL_INTERVAL_MS) as unknown as number
     }
   } catch (error) {
     console.error('轮询状态失败:', error)
-    // 出错时继续轮询
-    pollTimer = setTimeout(pollStatus, 3000) as unknown as number
+    pollErrors++
+    if (pollErrors >= MAX_POLL_ERRORS) {
+      clearPollTimer()
+      errorMessage.value = '轮询任务状态失败，请检查网络后重试。'
+      isError.value = true
+      return
+    }
+    pollTimer = setTimeout(pollStatus, POLL_ERROR_INTERVAL_MS) as unknown as number
   }
+}
+
+function maybeTriggerSummarize(taskId: string, status: string) {
+  if (status !== 'summarizing') return
+  if (summarizeInFlight || summarizeAttempts >= MAX_SUMMARIZE_ATTEMPTS) return
+  if (summarizeAttempts > 0 && Date.now() - lastSummarizeAt < 5000) return
+
+  summarizeAttempts++
+  summarizeInFlight = true
+  lastSummarizeAt = Date.now()
+
+  void supabase.functions.invoke('summarize', {
+    body: { task_id: taskId },
+  }).then(({ error }) => {
+    if (error) {
+      console.warn('summarize 触发返回错误:', error.message)
+    }
+  }).catch((err) => {
+    console.warn('summarize 触发失败:', err)
+  }).finally(() => {
+    summarizeInFlight = false
+  })
 }
 
 // ===== 取消任务 =====
 async function cancelTask() {
   canceling.value = true
   try {
-    await supabase
+    const { error } = await supabase
       .from('tasks')
       .update({ status: 'cancelled', updated_at: new Date().toISOString() })
       .eq('id', props.id)
-    
-    // 清除轮询
-    if (pollTimer) {
-      clearTimeout(pollTimer)
-      pollTimer = null
+
+    if (error) {
+      isError.value = true
+      errorMessage.value = `取消失败：${error.message}`
+      return
     }
-    
+
+    clearPollTimer()
+    if (task.value) task.value.status = 'cancelled'
     router.push(`/tasks/${props.id}`)
   } catch (error) {
     console.error('取消任务失败:', error)
+    isError.value = true
+    errorMessage.value = '取消任务失败，请检查网络后重试。'
   } finally {
     canceling.value = false
   }
@@ -230,24 +276,36 @@ async function cancelTask() {
 async function retryTask() {
   isError.value = false
   errorMessage.value = ''
-  summarizeTriggered.value = false
-  
-  await supabase
+  clearPollTimer()
+  pollAttempts = 0
+  pollErrors = 0
+  summarizeAttempts = 0
+  summarizeInFlight = false
+  lastSummarizeAt = 0
+  transcribeStarted = false
+
+  const { error } = await supabase
     .from('tasks')
-    .update({ 
-      status: 'queued', 
-      progress: 0, 
-      error_message: null, 
-      updated_at: new Date().toISOString() 
+    .update({
+      status: 'queued',
+      progress: 0,
+      error_message: null,
+      updated_at: new Date().toISOString(),
     })
     .eq('id', props.id)
-  
+
+  if (error) {
+    isError.value = true
+    errorMessage.value = `重试失败：${error.message}`
+    return
+  }
+
   if (task.value) {
     task.value.status = 'queued'
     task.value.progress = 0
     task.value.error_message = null
   }
-  
+
   startProcessing()
 }
 
@@ -255,11 +313,7 @@ async function retryTask() {
 onMounted(loadTask)
 
 onUnmounted(() => {
-  // 清除轮询定时器
-  if (pollTimer) {
-    clearTimeout(pollTimer)
-    pollTimer = null
-  }
+  clearPollTimer()
 })
 </script>
 
@@ -283,7 +337,21 @@ onUnmounted(() => {
       <Loader2 :size="24" class="spin" />
     </div>
 
-    <div v-else-if="task" class="two-column">
+    <div v-else-if="!task" class="error-section standalone-error">
+      <div class="error-info">
+        <AlertCircle :size="20" />
+        <div>
+          <p class="error-title">任务加载失败</p>
+          <p class="error-msg">{{ errorMessage || '任务不存在或已被删除' }}</p>
+        </div>
+      </div>
+      <button class="retry-btn" @click="router.push('/tasks')">
+        <ArrowLeft :size="16" />
+        返回列表
+      </button>
+    </div>
+
+    <div v-else class="two-column">
       <!-- Left: Steps -->
       <div class="steps-panel">
         <h2 class="panel-title">处理进度</h2>
@@ -324,6 +392,34 @@ onUnmounted(() => {
             <div>
               <p class="error-title">处理失败</p>
               <p class="error-msg">{{ task.error_message || '处理过程中出现错误' }}</p>
+            </div>
+          </div>
+          <button class="retry-btn" @click="retryTask">
+            <RotateCcw :size="16" />
+            重试
+          </button>
+        </div>
+
+        <div v-else-if="task.status === 'cancelled'" class="error-section cancelled-section">
+          <div class="error-info">
+            <AlertCircle :size="20" />
+            <div>
+              <p class="error-title">任务已取消</p>
+              <p class="error-msg">取消后已生成的部分结果会保留，可重新处理。</p>
+            </div>
+          </div>
+          <button class="retry-btn" @click="retryTask">
+            <RotateCcw :size="16" />
+            重新处理
+          </button>
+        </div>
+
+        <div v-else-if="isError" class="error-section">
+          <div class="error-info">
+            <AlertCircle :size="20" />
+            <div>
+              <p class="error-title">处理异常</p>
+              <p class="error-msg">{{ errorMessage || '请稍后重试' }}</p>
             </div>
           </div>
           <button class="retry-btn" @click="retryTask">
@@ -561,6 +657,19 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.standalone-error {
+  max-width: 720px;
+}
+
+.cancelled-section {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.cancelled-section .error-info {
+  color: #b45309;
 }
 
 .error-info {

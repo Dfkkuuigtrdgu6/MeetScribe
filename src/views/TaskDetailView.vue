@@ -22,6 +22,7 @@ import {
   Trash2,
   Search,
   Copy,
+  AlertCircle,
   ChevronDown,
   FileText,
   CheckSquare,
@@ -39,6 +40,7 @@ const minutes = ref<Minutes | null>(null)
 const loading = ref(true)
 const editMode = ref(false)
 const saving = ref(false)
+const saveError = ref('')
 
 // Audio
 const audioEl = ref<HTMLAudioElement | null>(null)
@@ -261,10 +263,20 @@ function startEditSegment(seg: TranscriptSegment) {
 
 async function saveSegment() {
   if (!editingSegmentId.value) return
-  await supabase.from('transcript_segments').update({ text: editingText.value }).eq('id', editingSegmentId.value)
+  const { error } = await supabase
+    .from('transcript_segments')
+    .update({ text: editingText.value })
+    .eq('id', editingSegmentId.value)
+
+  if (error) {
+    saveError.value = `转写保存失败：${error.message}`
+    return
+  }
+
   const seg = segments.value.find(s => s.id === editingSegmentId.value)
   if (seg) seg.text = editingText.value
   editingSegmentId.value = null
+  saveError.value = ''
 }
 
 function cancelEditSegment() {
@@ -277,7 +289,12 @@ async function copyAllText() {
     const speaker = s.speaker ? `[${s.speaker}] ` : ''
     return `${time} ${speaker}${s.text}`
   }).join('\n')
-  await navigator.clipboard.writeText(text)
+  try {
+    await navigator.clipboard.writeText(text)
+    saveError.value = ''
+  } catch (error) {
+    saveError.value = '复制失败，请检查浏览器剪贴板权限。'
+  }
 }
 
 // Minutes editing
@@ -307,20 +324,30 @@ function removeDecision(id: string) {
 
 async function saveAll() {
   saving.value = true
-  if (minutes.value) {
-    await supabase.from('minutes').update({
-      summary: editSummary.value,
-      key_points: editKeyPoints.value,
-      todos: editTodos.value,
-      decisions: editDecisions.value,
-    }).eq('id', minutes.value.id)
-    minutes.value.summary = editSummary.value
-    minutes.value.key_points = editKeyPoints.value
-    minutes.value.todos = editTodos.value
-    minutes.value.decisions = editDecisions.value
+  saveError.value = ''
+  try {
+    if (minutes.value) {
+      const { error } = await supabase.from('minutes').update({
+        summary: editSummary.value,
+        key_points: editKeyPoints.value,
+        todos: editTodos.value,
+        decisions: editDecisions.value,
+      }).eq('id', minutes.value.id)
+
+      if (error) {
+        saveError.value = `纪要保存失败：${error.message}`
+        return
+      }
+
+      minutes.value.summary = editSummary.value
+      minutes.value.key_points = editKeyPoints.value
+      minutes.value.todos = editTodos.value
+      minutes.value.decisions = editDecisions.value
+    }
+    editMode.value = false
+  } finally {
+    saving.value = false
   }
-  editMode.value = false
-  saving.value = false
 }
 
 function cancelEdit() {
@@ -343,7 +370,8 @@ function exportContent(format: 'markdown' | 'txt') {
   if (m?.todos?.length) {
     content += `## 待办事项\n\n`
     m.todos.forEach(t => {
-      content += `- [${t.done ? 'x' : ' '}] ${t.text} (${t.assignee}${t.due_date ? ', ' + t.due_date : ''})\n`
+      const meta = [t.assignee, t.due_date].filter(Boolean).join(', ')
+      content += `- [${t.done ? 'x' : ' '}] ${t.text}${meta ? ` (${meta})` : ''}\n`
     })
     content += '\n'
   }
@@ -372,7 +400,17 @@ const showExportMenu = ref(false)
 
 async function reprocess() {
   if (!task.value) return
-  await supabase.from('tasks').update({ status: 'queued', progress: 0, error_message: null, updated_at: new Date().toISOString() }).eq('id', props.id)
+  const { error } = await supabase
+    .from('tasks')
+    .update({ status: 'queued', progress: 0, error_message: null, updated_at: new Date().toISOString() })
+    .eq('id', props.id)
+
+  if (error) {
+    saveError.value = `重新处理失败：${error.message}`
+    return
+  }
+
+  saveError.value = ''
   router.push(`/tasks/${props.id}/process`)
 }
 
@@ -433,6 +471,14 @@ onUnmounted(() => {
           重新处理
         </button>
       </div>
+    </div>
+
+    <div v-if="saveError" class="save-error" role="alert">
+      <AlertCircle :size="16" />
+      <span>{{ saveError }}</span>
+      <button class="save-error-close" @click="saveError = ''">
+        <X :size="14" />
+      </button>
     </div>
 
     <div v-if="loading" class="loading">
@@ -810,6 +856,31 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 16px;
   padding: 24px;
+}
+
+.save-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--color-error-100);
+  border-radius: var(--radius-sm);
+  background: var(--color-error-50);
+  color: var(--color-error-600);
+  font-size: 13px;
+}
+
+.save-error span {
+  flex: 1;
+}
+
+.save-error-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-error-500);
+  background: none;
 }
 
 .skeleton-block {

@@ -6,11 +6,16 @@ import { makeMinutes, makeSegments, makeTask } from '../helpers/fixtures'
 import { readBlob } from '../helpers/blob'
 import { mountWithRouter } from '../helpers/mountWithRouter'
 
-async function mountDetail(segmentsData: any[] = makeSegments()) {
+async function mountDetail(
+  segmentsData: any[] = makeSegments(),
+  minutesQueue?: any,
+  segmentsQueue?: any,
+  tasksQueue?: any,
+) {
   const calls = installTables({
-    tasks: { data: makeTask(), error: null },
-    transcript_segments: { data: segmentsData, error: null },
-    minutes: { data: makeMinutes(), error: null },
+    tasks: tasksQueue ?? { data: makeTask(), error: null },
+    transcript_segments: segmentsQueue ?? { data: segmentsData, error: null },
+    minutes: minutesQueue ?? { data: makeMinutes(), error: null },
   })
   installStorage()
   const { wrapper, router } = await mountWithRouter(
@@ -128,7 +133,8 @@ describe('TaskDetailView', () => {
     expect(text).toContain('# 产品评审会')
     expect(text).toContain('## 会议摘要')
     expect(text).toContain('- [ ] 完成开发 (张三, 2026-12-20)')
-    expect(text).toContain('- [x] 准备发布材料')
+    expect(text).toContain('- [x] 准备发布材料\n')
+    expect(text).not.toContain('准备发布材料 ()')
     expect(text).toContain('## 转写全文')
     expect(text).toContain('[发言人 1] 我们先确认预算和排期。')
   })
@@ -144,5 +150,49 @@ describe('TaskDetailView', () => {
       error_message: null,
     })
     expect(router.currentRoute.value.fullPath).toBe('/tasks/t1/process')
+  })
+
+  it('保存纪要失败时保留编辑态并展示错误', async () => {
+    const { wrapper } = await mountDetail(makeSegments(), [
+      { data: makeMinutes(), error: null },
+      { data: null, error: { message: 'minutes write failed' } },
+    ])
+    await wrapper.findAll('button').find((b) => b.text().includes('编辑'))!.trigger('click')
+    ;(wrapper.vm as any).editSummary = '新的摘要'
+    await wrapper.findAll('button').find((b) => b.text().includes('保存'))!.trigger('click')
+    await flushPromises()
+
+    expect((wrapper.vm as any).editMode).toBe(true)
+    expect((wrapper.vm as any).saveError).toContain('minutes write failed')
+    expect(wrapper.find('.save-error').text()).toContain('minutes write failed')
+    expect((wrapper.vm as any).minutes.summary).toBe('会议确认预算与排期。')
+  })
+
+  it('单条转写保存失败时保留编辑态，不修改本地文本', async () => {
+    const { wrapper } = await mountDetail(makeSegments(), undefined, [
+      { data: makeSegments(), error: null },
+      { data: null, error: { message: 'segment write failed' } },
+    ])
+    ;(wrapper.vm as any).editingSegmentId = 's1'
+    ;(wrapper.vm as any).editingText = '不应落盘的文本'
+    await (wrapper.vm as any).saveSegment()
+    await flushPromises()
+
+    expect((wrapper.vm as any).editingSegmentId).toBe('s1')
+    expect((wrapper.vm as any).saveError).toContain('segment write failed')
+    expect((wrapper.vm as any).segments[0].text).toBe('我们先确认预算和排期。')
+  })
+
+  it('重新处理失败时提示错误且不跳转', async () => {
+    const { wrapper, router } = await mountDetail(makeSegments(), undefined, undefined, [
+      { data: makeTask(), error: null },
+      { data: null, error: { message: 'reprocess failed' } },
+    ])
+
+    await (wrapper.vm as any).reprocess()
+    await flushPromises()
+
+    expect((wrapper.vm as any).saveError).toContain('reprocess failed')
+    expect(router.currentRoute.value.fullPath).toBe('/tasks/t1')
   })
 })

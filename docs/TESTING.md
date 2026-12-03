@@ -54,7 +54,7 @@ tests/
 
 每个用例开始前，`tests/setup.ts` 会重置调用记录并恢复默认返回值（空表、未登录、Edge Function 返回成功）。
 
-## 用例清单（13 个文件 / 88 条）
+## 用例清单（13 个文件 / 100 条）
 
 | 文件 | 数量 | 覆盖点 |
 | --- | ---: | --- |
@@ -65,10 +65,10 @@ tests/
 | `component/StatusBadge.spec.ts` | 10 | 状态标签与配色（含 cancelled）、状态圆点 |
 | `component/LoginView.spec.ts` | 8 | 空值/短密码/两次不一致校验、登录跳转、错误提示、注册自动登录、密码可见性、模式切换 |
 | `component/DashboardView.spec.ts` | 7 | 今日/待处理/已完成统计、最近任务上限、错误态与重试、文件导入交接、模板跳转、空状态 |
-| `component/NewTaskView.spec.ts` | 9 | 格式/大小校验、标题回填、空音频拦截、交接横幅、未登录、上传+建任务+跳转、创建失败、标签去重关联 |
+| `component/NewTaskView.spec.ts` | 12 | 格式/大小校验、标题回填、空音频拦截、交接横幅、未登录、上传+建任务+跳转、创建失败、标签去重关联、超过 2 分钟拒绝、上传孤儿清理、录音到 2 分钟自动停止 |
 | `component/TaskListView.spec.ts` | 10 | 总数/分页/筛选摘要、搜索与清空、状态/项目筛选、排序、全选、取消状态、删除失败与成功、错误态、Markdown 导出 |
-| `component/TaskDetailView.spec.ts` | 9 | 任务信息、四页签、编辑待办保存、搜索过滤、正则元字符安全、HTML 转义、单条转写保存、Markdown 导出、重新处理 |
-| `component/TaskProcessView.spec.ts` | 5 | 完成态步骤、识别中进度、失败重试、取消、轮询只触发一次 summarize 并停止 |
+| `component/TaskDetailView.spec.ts` | 12 | 任务信息、四页签、编辑待办保存、搜索过滤、正则元字符安全、HTML 转义、单条转写保存、Markdown 导出、重新处理、纪要保存失败、转写保存失败、重新处理失败 |
+| `component/TaskProcessView.spec.ts` | 11 | 完成态步骤、识别中进度、失败重试、取消、轮询只触发一次 summarize 并停止、刷新不重复触发 transcribe、失败步骤条、取消态、轮询超时、取消失败、重试失败 |
 | `component/TodoSummary.spec.ts` | 6 | 分组统计、勾选写回、失败回滚、跳转详情、加载失败、`todos=null` 兼容 |
 | `router/guard.spec.ts` | 4 | 未登录 redirect、登录页放行、已登录跳工作台、已登录访问受保护页 |
 
@@ -76,24 +76,33 @@ tests/
 
 | 指标 | 结果 |
 | --- | ---: |
-| 语句 Statements | 85.64% |
-| 分支 Branches | 81.12% |
-| 函数 Functions | 47.79% |
-| 行 Lines | 85.64% |
+| 语句 Statements | 86.60% |
+| 分支 Branches | 80.48% |
+| 函数 Functions | 49.11% |
+| 行 Lines | 86.60% |
 
-说明：`Functions` 偏低主要是 Vue 模板中的内联事件处理函数未逐一触发（例如播放器倍速、音量、波形点击、录音分支）；核心业务路径与数据读写均已覆盖。`App.vue`、`StatusBadge.vue`、`pendingAudio.ts` 达到 100% 语句覆盖，`supabase.ts` 96.03%。
+说明：`Functions` 偏低主要是 Vue 模板中的内联事件处理函数未逐一触发（例如播放器倍速、音量、波形点击、录音分支）；核心业务路径与数据读写均已覆盖。`App.vue`、`StatusBadge.vue`、`pendingAudio.ts` 达到 100% 语句覆盖，`supabase.ts` 达到 100% 语句/行覆盖。
 
 ## 测试中发现并修复的问题
 
 1. **转写文本 XSS**：详情页原先用 `v-html` 直接渲染语音识别文本，文本中含 `<img onerror=...>` 会被执行。现改为先 HTML 转义再高亮（`escapeHtml` + `highlightText`），并新增用例验证不会生成 `img` 元素。
 2. **搜索关键字正则注入/报错**：原实现 `new RegExp(searchInTranscript)` 未转义，输入 `(`、`[` 等会让渲染抛错。现已转义正则元字符，并新增用例。
 
+## 本轮第一批修复（2026-12-03）
+
+1. **处理页刷新重复触发**：`TaskProcessView.vue` 只在 `queued` 时触发 `transcribe`；`transcribing` / `summarizing` 刷新后只恢复进度并轮询。
+2. **取消竞态**：Edge Functions 的进度、`summarizing`、`completed`、`failed` 更新都带 `neq('status', 'cancelled')`，取消状态不会被覆盖；`transcribe` 用 `queued -> transcribing` 原子认领，重复请求返回 409。
+3. **失败兜底**：`transcribe` / `summarize` 的 `task_id` 在 try 外层保存，catch 不再二次读取已消费的请求体；平台超时或异常会尽量写 `failed`。
+4. **上传孤儿与标签失败**：任务写库失败时删除刚上传的音频；标签查询/插入/关联改为 best-effort，不阻断任务创建。
+5. **详情页假保存**：`saveAll()` / `saveSegment()` 检查 `error`，失败保留编辑态并展示错误；重新处理失败也不跳转。
+6. **长录音平台超时**：单次音频限制 2 分钟；录音到 120 秒自动停止并提示分段录制；上传超过 2 分钟的音频直接拒绝；`transcribe` 轮询上限约 130 秒。
+7. **失败步骤条与轮询上限**：失败任务用 `current_step`/进度判断失败发生在第一步还是第二步；前端轮询最多 90 次（约 180 秒），网络错误最多 5 次。
+
 ## 已记录、暂未修复的风险
 
-1. **失败任务的步骤条不显示 failed**：`stepStatuses` 用 `statusOrder.indexOf(status)` 定位，`failed` 不在 `statusOrder` 中，索引为 `-1`，两个步骤会显示为 pending；错误原因和重试入口仍正常展示。
-2. **处理页轮询没有上限**：若 Edge Function 崩溃且未回写 `failed`，前端会每 2 秒无限轮询；建议增加最大轮询次数/超时兜底。
-3. **详情页待办勾选只在编辑模式可用**：非编辑态没有勾选入口，需进入编辑再保存，属于交互取舍，答辩时可能被问到。
-4. **Edge Functions 未纳入自动测试**：`transcribe` / `summarize` 依赖 Deno、DashScope/DeepSeek 密钥与真实音频，当前仅通过接口契约（入参 `{ task_id }`、状态机）在组件层验证；如需完整覆盖，应另建 Deno 测试工程并使用 mock 上游。
+1. **详情页待办勾选只在编辑模式可用**：非编辑态没有勾选入口，需进入编辑再保存，属于交互取舍，答辩时可能被问到。
+2. **Edge Functions 未纳入自动测试**：`transcribe` / `summarize` 依赖 Deno、DashScope/DeepSeek 密钥与真实音频，当前仅通过接口契约（入参 `{ task_id }`、状态机）在组件层验证；如需完整覆盖，应另建 Deno 测试工程并使用 mock 上游。
+3. **JWT 与任务归属校验**：Edge Functions 仍以 `--no-verify-jwt` + service role 运行，知道 URL 即可触发；属于第二批修复项。
 
 ## CI
 
