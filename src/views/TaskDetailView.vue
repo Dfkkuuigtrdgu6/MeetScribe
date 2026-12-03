@@ -5,6 +5,7 @@ import {
   supabase, formatTime, formatDuration, getPrivateAudioUrl,
   type Task, type TranscriptSegment, type Minutes, type TodoItem, type KeyPoint, type Decision,
 } from '../lib/supabase'
+import type { Document } from 'docx'
 import StatusBadge from '../components/StatusBadge.vue'
 import {
   ArrowLeft,
@@ -41,6 +42,7 @@ const loading = ref(true)
 const editMode = ref(false)
 const saving = ref(false)
 const saveError = ref('')
+const exportingWord = ref(false)
 
 // Audio
 const audioEl = ref<HTMLAudioElement | null>(null)
@@ -355,6 +357,141 @@ function cancelEdit() {
   editMode.value = false
 }
 
+function exportFileName(extension: string): string {
+  const title = (task.value?.title || '').trim() || '会议纪要'
+  const safeTitle = title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80)
+  return `${safeTitle}.${extension}`
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+// 生成结构化 Word 纪要：标题、摘要、要点、待办表格、决议与转写全文。
+// 使用 docx 而不是改扩展名，保证 Office/WPS 打开时是真正的 .docx 文件。
+// 按需加载 docx，避免每次打开详情页都下载整套 Word 生成代码。
+async function buildWordDocument(): Promise<Document> {
+  const {
+    AlignmentType, Document, HeadingLevel, Paragraph, Table, TableCell, TableRow, TextRun, WidthType,
+  } = await import('docx')
+  const m = minutes.value
+  const title = task.value?.title?.trim() || '会议纪要'
+  const children: any[] = []
+
+  children.push(new Paragraph({
+    text: title,
+    heading: HeadingLevel.TITLE,
+    alignment: AlignmentType.CENTER,
+    spacing: { after: 240 },
+  }))
+  children.push(new Paragraph({
+    children: [
+      new TextRun({
+        text: `创建时间：${task.value?.created_at ? new Date(task.value.created_at).toLocaleString('zh-CN') : '未知'}`,
+        color: '666666',
+        size: 20,
+      }),
+    ],
+  }))
+  children.push(new Paragraph({
+    children: [
+      new TextRun({
+        text: `会议时长：${formatDuration(task.value?.audio_duration || 0)}`,
+        color: '666666',
+        size: 20,
+      }),
+    ],
+    spacing: { after: 240 },
+  }))
+
+  if (m?.summary) {
+    children.push(new Paragraph({ text: '会议摘要', heading: HeadingLevel.HEADING_1, spacing: { before: 240, after: 120 } }))
+    children.push(new Paragraph({ text: m.summary, spacing: { after: 120 } }))
+  }
+
+  if (m?.key_points?.length) {
+    children.push(new Paragraph({ text: '关键要点', heading: HeadingLevel.HEADING_1, spacing: { before: 240, after: 120 } }))
+    m.key_points.forEach(point => {
+      children.push(new Paragraph({ text: point.text, bullet: { level: 0 } }))
+    })
+  }
+
+  if (m?.todos?.length) {
+    children.push(new Paragraph({ text: '待办事项', heading: HeadingLevel.HEADING_1, spacing: { before: 240, after: 120 } }))
+    const headerCells = ['事项', '负责人', '截止日期', '状态'].map(text =>
+      new TableCell({
+        children: [new Paragraph({ children: [new TextRun({ text, bold: true })] })],
+      }),
+    )
+    const todoRows = m.todos.map(todo =>
+      new TableRow({
+        children: [
+          new TableCell({ children: [new Paragraph({ text: todo.text || '' })] }),
+          new TableCell({ children: [new Paragraph({ text: todo.assignee || '' })] }),
+          new TableCell({ children: [new Paragraph({ text: todo.due_date || '' })] }),
+          new TableCell({ children: [new Paragraph({ text: todo.done ? '已完成' : '未完成' })] }),
+        ],
+      }),
+    )
+    children.push(new Table({
+      rows: [new TableRow({ children: headerCells }), ...todoRows],
+      width: { size: 100, type: WidthType.PERCENTAGE },
+    }))
+  }
+
+  if (m?.decisions?.length) {
+    children.push(new Paragraph({ text: '决议结论', heading: HeadingLevel.HEADING_1, spacing: { before: 240, after: 120 } }))
+    m.decisions.forEach(decision => {
+      children.push(new Paragraph({ text: decision.text, bullet: { level: 0 } }))
+    })
+  }
+
+  if (segments.value.length > 0) {
+    children.push(new Paragraph({ text: '转写全文', heading: HeadingLevel.HEADING_1, spacing: { before: 240, after: 120 } }))
+    segments.value.forEach(segment => {
+      children.push(new Paragraph({
+        children: [
+          new TextRun({
+            text: `${formatTime(segment.start_time)}${segment.speaker ? ` [${segment.speaker}]` : ''} `,
+            bold: true,
+            color: '555555',
+          }),
+          new TextRun({ text: segment.text }),
+        ],
+        spacing: { after: 120 },
+      }))
+    })
+  }
+
+  return new Document({
+    creator: 'MeetScribe',
+    title,
+    description: '由 MeetScribe 导出的会议纪要',
+    sections: [{ children }],
+  })
+}
+
+async function exportWord() {
+  if (exportingWord.value) return
+  exportingWord.value = true
+  saveError.value = ''
+  try {
+    const doc = await buildWordDocument()
+    const { Packer } = await import('docx')
+    const blob = await Packer.toBlob(doc)
+    downloadBlob(blob, exportFileName('docx'))
+  } catch (error: any) {
+    saveError.value = `Word 导出失败：${error?.message || '未知错误'}`
+  } finally {
+    exportingWord.value = false
+  }
+}
+
 function exportContent(format: 'markdown' | 'txt') {
   const m = minutes.value
   let content = `# ${task.value?.title || ''}\n\n`
@@ -388,12 +525,7 @@ function exportContent(format: 'markdown' | 'txt') {
   }
 
   const blob = new Blob([content], { type: format === 'markdown' ? 'text/markdown' : 'text/plain' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `${task.value?.title || 'export'}.${format === 'markdown' ? 'md' : 'txt'}`
-  a.click()
-  URL.revokeObjectURL(url)
+  downloadBlob(blob, exportFileName(format === 'markdown' ? 'md' : 'txt'))
 }
 
 const showExportMenu = ref(false)
@@ -463,6 +595,9 @@ onUnmounted(() => {
           <div v-if="showExportMenu" class="export-menu">
             <button @click="exportContent('markdown'); showExportMenu = false">Markdown (.md)</button>
             <button @click="exportContent('txt'); showExportMenu = false">纯文本 (.txt)</button>
+            <button :disabled="exportingWord" @click="exportWord(); showExportMenu = false">
+              {{ exportingWord ? '正在生成 Word...' : 'Word (.docx)' }}
+            </button>
           </div>
         </div>
 
