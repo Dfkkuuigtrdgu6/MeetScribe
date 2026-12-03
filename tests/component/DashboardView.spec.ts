@@ -124,6 +124,19 @@ describe('DashboardView', () => {
     expect(router.currentRoute.value.query).toMatchObject({ template: 'tpl1', tpl_name: '复盘总结' })
   })
 
+  it('展示与实际服务一致的 ASR/LLM 模型名称', async () => {
+    const { wrapper } = await mountDashboard({
+      tasks: { data: [], error: null },
+      templates: { data: [], error: null },
+      projects: { data: [], error: null },
+    })
+
+    expect(wrapper.find('.model-status').text()).toContain('Paraformer-v2')
+    expect(wrapper.find('.model-status').text()).toContain('DeepSeek')
+    expect(wrapper.find('.model-status').text()).not.toContain('SenseVoiceSmall')
+    expect(wrapper.find('.model-status').text()).not.toContain('Qwen3-8B')
+  })
+
   it('无任务时展示空状态', async () => {
     const { wrapper } = await mountDashboard({
       tasks: { data: [], error: null },

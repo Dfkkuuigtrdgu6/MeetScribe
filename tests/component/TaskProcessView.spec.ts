@@ -101,6 +101,21 @@ describe('TaskProcessView', () => {
     expect(wrapper.find('.step-item.active').text()).toContain('30%')
   })
 
+  it('历史 uploading/segmenting 任务进入页面后会恢复轮询与进度', async () => {
+    vi.useFakeTimers()
+    const { wrapper } = await mountProcess({ status: 'segmenting', progress: 50 })
+
+    expect(fakeClient.functions.invoke).not.toHaveBeenCalled()
+    expect((wrapper.vm as any).task.status).toBe('segmenting')
+    expect((wrapper.vm as any).isProcessing).toBe(true)
+    expect(wrapper.text()).toContain('正在整理转写分段')
+    expect(wrapper.find('.step-item.active').text()).toContain('50%')
+
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(fakeClient.functions.invoke).not.toHaveBeenCalled()
+  })
+
   it('失败发生在第二步时，第一步已完成、第二步标红', async () => {
     const { wrapper } = await mountProcess({
       status: 'failed',

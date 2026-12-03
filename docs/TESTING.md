@@ -55,7 +55,7 @@ tests/
 
 每个用例开始前，`tests/setup.ts` 会重置调用记录并恢复默认返回值（空表、未登录、Edge Function 返回成功）。
 
-## 用例清单（14 个文件 / 107 条）
+## 用例清单（14 个文件 / 113 条）
 
 | 文件 | 数量 | 覆盖点 |
 | --- | ---: | --- |
@@ -66,22 +66,22 @@ tests/
 | `component/App.spec.ts` | 6 | 侧边栏导航、激活态、快速录音、退出登录、折叠 |
 | `component/StatusBadge.spec.ts` | 10 | 状态标签与配色（含 cancelled）、状态圆点 |
 | `component/LoginView.spec.ts` | 8 | 空值/短密码/两次不一致校验、登录跳转、错误提示、注册自动登录、密码可见性、模式切换 |
-| `component/DashboardView.spec.ts` | 7 | 今日/待处理/已完成统计、最近任务上限、错误态与重试、文件导入交接、模板跳转、空状态 |
-| `component/NewTaskView.spec.ts` | 12 | 格式/大小校验、标题回填、空音频拦截、交接横幅、未登录、上传+建任务+跳转、创建失败、标签去重关联、超过 2 分钟拒绝、上传孤儿清理、录音到 2 分钟自动停止 |
-| `component/TaskListView.spec.ts` | 12 | 总数/分页/筛选摘要、搜索与清空、状态/项目筛选、排序、全选、取消状态、删除失败、删除成功并清理音频、音频清理失败提示、批量删除清理、错误态、Markdown 导出 |
-| `component/TaskDetailView.spec.ts` | 14 | 任务信息、四页签、编辑待办保存、搜索过滤、正则元字符安全、HTML 转义、单条转写保存、Markdown 导出、Word 导出结构与失败处理、重新处理、纪要保存失败、转写保存失败、重新处理失败 |
-| `component/TaskProcessView.spec.ts` | 11 | 完成态步骤、识别中进度、失败重试、取消、轮询只触发一次 summarize 并停止、刷新不重复触发 transcribe、失败步骤条、取消态、轮询超时、取消失败、重试失败 |
-| `component/TodoSummary.spec.ts` | 6 | 分组统计、勾选写回、失败回滚、跳转详情、加载失败、`todos=null` 兼容 |
+| `component/DashboardView.spec.ts` | 8 | 今日/待处理/已完成统计、最近任务上限、错误态与重试、文件导入交接、模板跳转、空状态、模型名称一致性 |
+| `component/NewTaskView.spec.ts` | 13 | 格式/大小校验、标题回填、空音频拦截、交接横幅、未登录、上传+建任务+跳转、创建失败、标签去重关联、超过 2 分钟拒绝、上传孤儿清理、录音到 2 分钟自动停止、录音中卸载释放麦克风/计时器/AudioContext |
+| `component/TaskListView.spec.ts` | 13 | 总数/分页/筛选摘要、搜索与清空、状态/项目筛选、排序、全选、取消状态、删除失败、删除成功并清理音频、音频清理失败提示、批量删除清理、错误态、Markdown 导出、Markdown 文件名清洗 |
+| `component/TaskDetailView.spec.ts` | 15 | 任务信息、四页签、编辑待办保存、搜索过滤、正则元字符安全、HTML 转义、单条转写保存、Markdown 导出、Word 导出结构与失败处理、重新处理、纪要保存失败、转写保存失败、重新处理失败、加载失败错误态 |
+| `component/TaskProcessView.spec.ts` | 12 | 完成态步骤、识别中进度、失败重试、取消、轮询只触发一次 summarize 并停止、刷新不重复触发 transcribe、失败步骤条、取消态、轮询超时、取消失败、重试失败、uploading/segmenting 状态恢复 |
+| `component/TodoSummary.spec.ts` | 7 | 分组统计、勾选写回、失败回滚、跳转详情、加载失败可重试、`todos=null` 兼容、历史字符串待办转换 |
 | `router/guard.spec.ts` | 4 | 未登录 redirect、登录页放行、已登录跳工作台、已登录访问受保护页 |
 
 ## 覆盖率（2026-12-03，`npm run test:coverage`）
 
 | 指标 | 结果 |
 | --- | ---: |
-| 语句 Statements | 87.42% |
-| 分支 Branches | 80.00% |
-| 函数 Functions | 51.14% |
-| 行 Lines | 87.42% |
+| 语句 Statements | 87.68% |
+| 分支 Branches | 79.10% |
+| 函数 Functions | 51.97% |
+| 行 Lines | 87.68% |
 
 说明：`Functions` 偏低主要是 Vue 模板中的内联事件处理函数未逐一触发（例如播放器倍速、音量、波形点击、录音分支）；核心业务路径与数据读写均已覆盖。`App.vue`、`StatusBadge.vue`、`pendingAudio.ts` 达到 100% 语句覆盖，`supabase.ts` 达到 100% 语句/行覆盖。
 
@@ -117,6 +117,17 @@ tests/
 3. **删除任务清理音频**：`removePrivateAudio` 不再吞掉 Storage 错误；任务列表单删/批量删在删除数据库行后删除音频对象，失败时保留删除结果并给出可见提示。
 4. **纪要幂等**：新增迁移给 `minutes.task_id` 建唯一索引并清理历史重复；`summarize` 从“先删后插”改为 `upsert(onConflict: 'task_id')`，并发重试不会再产生两行纪要。
 5. **测试**：新增 Storage 单元测试 3 条、任务列表音频清理/失败提示/批量清理 3 条；测试总数 102 → 107，14 个文件全部通过。`esbuild` 对 4 个 Edge Function 源码做语法解析通过。
+
+## 第三批 P1 前端健壮性（2026-12-03）
+
+1. **详情页加载失败**：`TaskDetailView` 的 `loadData()` 检查 `tasks/transcript_segments/minutes` 的 `error`，失败时展示可重试错误态，不再进入空白三栏；纪要数组字段增加 `?? []` 兜底。
+2. **待办汇总错误态**：`TodoSummary` 加载失败不再误报“所有任务都已完成”，展示错误与重新加载；查询补上 `minutes.id`，修复 `_minutesId` 为 `undefined` 的问题。
+3. **历史字符串待办**：`TodoSummary` 先把字符串待办归一化为对象再写回，避免 `{ ...item }` 把字符串拆成字符对象；按数组下标精确定位被勾选项。
+4. **录音资源释放**：`NewTaskView` 增加 `onUnmounted` 清理，离开页面时停止 `MediaStream` 轨道、录音计时器、动画帧并关闭 `AudioContext`，录音启动异常也会释放已获取的麦克风。
+5. **历史处理中状态**：`TaskProcessView` 的 `statusOrder` 纳入 `uploading/segmenting`，刷新进入这些状态会恢复轮询与进度；处理中状态文案真正渲染到页面。
+6. **模型标签与导出文件名**：首页 ASR/LLM 标签改为 `Paraformer-v2` / `DeepSeek`；任务列表 Markdown 导出清洗 Windows 非法文件名字符。
+7. **纪要生成模板与归一化**：`summarize` 读取 `tasks.template_id` 对应模板提示词并拼接到系统提示词；`key_points/todos/decisions` 逐项归一化，过滤空项并修正 `done` 类型。
+8. **测试**：新增 6 条用例（Dashboard 1、NewTask 1、TaskList 1、TaskDetail 1、TaskProcess 1、TodoSummary 1，另有 1 条替换原错误态用例），测试总数 107 → 113；14 个文件全部通过，生产构建通过，4 个 Edge Function 源码经 `esbuild` 语法检查通过。
 
 ## 已记录、暂未修复的风险
 

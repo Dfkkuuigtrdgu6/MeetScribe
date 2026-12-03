@@ -39,6 +39,7 @@ const task = ref<Task | null>(null)
 const segments = ref<TranscriptSegment[]>([])
 const minutes = ref<Minutes | null>(null)
 const loading = ref(true)
+const loadError = ref('')
 const editMode = ref(false)
 const saving = ref(false)
 const saveError = ref('')
@@ -106,39 +107,58 @@ function highlightText(text: string): string {
 
 async function loadData() {
   loading.value = true
-  const [taskRes, segRes, minRes] = await Promise.all([
-    supabase.from('tasks').select('*, project:projects(*), template:templates(*)').eq('id', props.id).single(),
-    supabase.from('transcript_segments').select('*').eq('task_id', props.id).order('start_time', { ascending: true }),
-    supabase.from('minutes').select('*').eq('task_id', props.id).order('created_at', { ascending: false }).maybeSingle(),
-  ])
-  task.value = taskRes.data
-  segments.value = segRes.data || []
-  minutes.value = minRes.data
+  loadError.value = ''
+  try {
+    const [taskRes, segRes, minRes] = await Promise.all([
+      supabase.from('tasks').select('*, project:projects(*), template:templates(*)').eq('id', props.id).single(),
+      supabase.from('transcript_segments').select('*').eq('task_id', props.id).order('start_time', { ascending: true }),
+      supabase.from('minutes').select('*').eq('task_id', props.id).order('created_at', { ascending: false }).maybeSingle(),
+    ])
 
-  if (segments.value.length > 0) {
-    const speakers = new Set<string>()
-    segments.value.forEach(s => { if (s.speaker) speakers.add(s.speaker) })
-    speakerNames.value = Array.from(speakers)
+    // 之前只取 data，不检查 error：权限/网络失败时会静默显示空页面。
+    if (taskRes.error || !taskRes.data) throw taskRes.error || new Error('任务不存在')
+    if (segRes.error) throw segRes.error
+    if (minRes.error) throw minRes.error
+
+    task.value = taskRes.data
+    segments.value = segRes.data || []
+    minutes.value = minRes.data || null
+
+    speakerNames.value = []
+    if (segments.value.length > 0) {
+      const speakers = new Set<string>()
+      segments.value.forEach(s => { if (s.speaker) speakers.add(s.speaker) })
+      speakerNames.value = Array.from(speakers)
+    }
+
+    audioUrl.value = ''
+    if (task.value?.audio_storage_path) {
+      audioUrl.value = (await getPrivateAudioUrl(task.value.audio_storage_path)) || ''
+    } else if (task.value?.audio_url) {
+      // 兼容历史数据
+      audioUrl.value = task.value.audio_url
+    }
+
+    initEditFields()
+  } catch (error: any) {
+    console.error('任务详情加载失败:', error)
+    task.value = null
+    segments.value = []
+    minutes.value = null
+    loadError.value = '任务加载失败，请检查网络或稍后重试。'
+  } finally {
+    loading.value = false
   }
 
-  if (task.value?.audio_storage_path) {
-    audioUrl.value = (await getPrivateAudioUrl(task.value.audio_storage_path)) || ''
-  } else if (task.value?.audio_url) {
-    // 兼容历史数据
-    audioUrl.value = task.value.audio_url
-  }
-
-  initEditFields()
-  loading.value = false
   await nextTick()
-  drawWaveform()
+  if (!loadError.value) drawWaveform()
 }
 
 function initEditFields() {
   editSummary.value = minutes.value?.summary || ''
-  editKeyPoints.value = minutes.value ? [...minutes.value.key_points] : []
-  editTodos.value = minutes.value ? [...minutes.value.todos] : []
-  editDecisions.value = minutes.value ? [...minutes.value.decisions] : []
+  editKeyPoints.value = minutes.value ? [...(minutes.value.key_points ?? [])] : []
+  editTodos.value = minutes.value ? [...(minutes.value.todos ?? [])] : []
+  editDecisions.value = minutes.value ? [...(minutes.value.decisions ?? [])] : []
 }
 
 function drawWaveform() {
@@ -620,6 +640,12 @@ onUnmounted(() => {
       <div class="skeleton-block" v-for="i in 3" :key="i" />
     </div>
 
+    <div v-else-if="loadError" class="load-error" role="alert">
+      <AlertCircle :size="20" />
+      <span>{{ loadError }}</span>
+      <button type="button" class="retry-btn" @click="loadData">重新加载</button>
+    </div>
+
     <div v-else class="three-column">
       <!-- Left: Audio Player -->
       <div class="audio-panel">
@@ -991,6 +1017,27 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 16px;
   padding: 24px;
+}
+
+.load-error {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 24px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-error-100);
+  border-radius: var(--radius-lg);
+  color: var(--color-error-600);
+  font-size: 14px;
+}
+
+.load-error .retry-btn {
+  margin-left: auto;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--color-primary-50);
+  color: var(--color-primary-600);
+  font-weight: 600;
 }
 
 .save-error {

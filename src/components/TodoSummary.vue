@@ -8,7 +8,12 @@
     </div>
     
     <div v-if="loading" class="loading-state">加载中...</div>
-    
+
+    <div v-else-if="loadError" class="empty-state error-state" role="alert">
+      <p>{{ loadError }}</p>
+      <button type="button" class="retry-btn" @click="loadTodos">重新加载</button>
+    </div>
+
     <div v-else-if="todos.length === 0" class="empty-state">
       <p>🎉 所有任务都已完成，暂无待办</p>
     </div>
@@ -92,6 +97,7 @@ import { supabase } from '../lib/supabase'
 
 const router = useRouter()
 const loading = ref(true)
+const loadError = ref('')
 const todos = ref<any[]>([])
 const showAllPending = ref(false)
 const showCompleted = ref(false)
@@ -104,6 +110,26 @@ const pendingDisplayTodos = computed(() => pendingTodos.value.slice(0, 3))
 const goToTask = (taskId: string) => {
   showAllPending.value = false
   router.push(`/tasks/${taskId}`)
+}
+
+function normalizeTodo(item: any, index: number) {
+  if (typeof item === 'string') {
+    return {
+      id: String(index + 1),
+      text: item,
+      assignee: '',
+      due_date: '',
+      done: false,
+    }
+  }
+  const raw = item && typeof item === 'object' ? item : {}
+  return {
+    id: String(raw.id ?? index + 1),
+    text: String(raw.text ?? ''),
+    assignee: String(raw.assignee ?? ''),
+    due_date: String(raw.due_date ?? ''),
+    done: raw.done === true || raw.done === 'true',
+  }
 }
 
 // ===== 【核心】切换待办完成状态 =====
@@ -121,15 +147,14 @@ const toggleTodo = async (todo: any) => {
       .single()
     
     if (findError) throw findError
+    if (!minutesData?.id) throw new Error('未找到对应的纪要记录')
     
-    // 更新 todos 数组中对应项的 done 状态
-    const updatedTodos = minutesData.todos.map((item: any) => {
-      // 匹配方式：如果 todo 是字符串，转为对象比较
-      const itemText = typeof item === 'string' ? item : item.text
-      if (itemText === todo.text || (item.id && item.id === todo.id)) {
-        return { ...item, done: todo.done }
-      }
-      return item
+    // 统一转成对象格式后再更新；历史字符串待办不能直接用 { ...item } 展开
+    const rawTodos = Array.isArray(minutesData.todos) ? minutesData.todos : []
+    const updatedTodos = rawTodos.map((item: any, index: number) => {
+      const normalized = normalizeTodo(item, index)
+      const isTarget = index === todo._index || normalized.text === todo.text
+      return isTarget ? { ...normalized, done: todo.done } : normalized
     })
     
     // 保存到数据库
@@ -149,21 +174,24 @@ const toggleTodo = async (todo: any) => {
 
 const loadTodos = async () => {
   loading.value = true
+  loadError.value = ''
   try {
     const { data: minutesData, error } = await supabase
       .from('minutes')
-      .select('task_id, todos')
+      .select('id, task_id, todos')
       .not('todos', 'is', null)
       .order('created_at', { ascending: false })
     
     if (error) throw error
     
-    const taskIds = minutesData?.map((m: any) => m.task_id) || []
-    const { data: tasks } = await supabase
+    const taskIds = Array.from(new Set((minutesData || []).map((m: any) => m.task_id)))
+    const { data: tasks, error: taskError } = await supabase
       .from('tasks')
       .select('id, title')
       .in('id', taskIds.length > 0 ? taskIds : [''])
     
+    if (taskError) throw taskError
+
     const taskMap: Record<string, string> = {}
     tasks?.forEach((t: any) => { taskMap[t.id] = t.title })
     
@@ -171,18 +199,14 @@ const loadTodos = async () => {
     minutesData?.forEach((record: any) => {
       if (Array.isArray(record.todos)) {
         record.todos.forEach((todo: any, index: number) => {
-          // 兼容字符串和对象两种格式
-          const isString = typeof todo === 'string'
+          const normalized = normalizeTodo(todo, index)
           allTodos.push({
+            ...normalized,
             id: `${record.task_id}-${index}`,
-            text: isString ? todo : todo.text || '',
-            done: isString ? false : (todo.done || false),
-            assignee: isString ? '' : (todo.assignee || ''),
-            due_date: isString ? '' : (todo.due_date || ''),
             task_id: record.task_id,
             task_title: taskMap[record.task_id] || '未命名任务',
-            // 保存原始数据用于更新
             _minutesId: record.id,
+            _index: index,
             _rawTodo: todo
           })
         })
@@ -192,6 +216,8 @@ const loadTodos = async () => {
     todos.value = allTodos
   } catch (error) {
     console.error('加载待办失败:', error)
+    todos.value = []
+    loadError.value = '待办加载失败，请检查网络后重试。'
   } finally {
     loading.value = false
   }
@@ -243,6 +269,20 @@ onMounted(loadTodos)
   padding: 16px;
   color: var(--color-text-muted);
   font-size: 14px;
+}
+
+.error-state {
+  color: var(--color-error-600);
+}
+
+.retry-btn {
+  margin-top: 8px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-primary-50);
+  color: var(--color-primary-600);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 /* ===== 分组区域 ===== */

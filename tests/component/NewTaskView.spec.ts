@@ -217,4 +217,50 @@ describe('NewTaskView', () => {
     expect((wrapper.vm as any).durationNotice).toContain('分段录制')
     expect(stopTrack).toHaveBeenCalled()
   })
+
+  it('录音中离开页面会停止麦克风、计时器和 AudioContext', async () => {
+    vi.useFakeTimers()
+    const stopTrack = vi.fn()
+    const recorderStop = vi.fn()
+    const closeSpy = vi.fn().mockResolvedValue(undefined)
+    const cancelAnimation = vi.fn()
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: stopTrack }],
+        }),
+      },
+    })
+    vi.stubGlobal('MediaRecorder', class {
+      state = 'inactive'
+      ondataavailable: ((event: any) => void) | null = null
+      onstop: (() => void) | null = null
+      start() { this.state = 'recording' }
+      stop() { recorderStop(); this.state = 'inactive' }
+    })
+    vi.stubGlobal('AudioContext', class {
+      state = 'running'
+      createMediaStreamSource() { return { connect: vi.fn() } }
+      createAnalyser() {
+        return { fftSize: 0, frequencyBinCount: 0, getByteFrequencyData: vi.fn() }
+      }
+      close() { return closeSpy() }
+    })
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+    vi.stubGlobal('cancelAnimationFrame', cancelAnimation)
+
+    const { wrapper } = await mountNew()
+    await (wrapper.vm as any).startRecording()
+    expect((wrapper.vm as any).isRecording).toBe(true)
+    ;(wrapper.vm as any).animationId = 1
+
+    wrapper.unmount()
+
+    expect(stopTrack).toHaveBeenCalled()
+    expect(recorderStop).toHaveBeenCalled()
+    expect(cancelAnimation).toHaveBeenCalled()
+    expect(closeSpy).toHaveBeenCalled()
+    expect((wrapper.vm as any).isRecording).toBe(false)
+  })
 })

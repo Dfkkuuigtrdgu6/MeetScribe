@@ -203,4 +203,24 @@ describe('TaskListView', () => {
     expect(text).toContain('## 摘要')
     expect(text).toContain('状态: 已完成')
   })
+
+  it('导出 Markdown 时会清洗 Windows 文件名非法字符', async () => {
+    const { wrapper } = await mountList({
+      tasks: { data: buildTasks(), error: null },
+      projects: { data: projects, error: null },
+    })
+
+    let downloadName = ''
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloadName = this.download
+    })
+
+    ;(wrapper.vm as any).exportTask({
+      ...(wrapper.vm as any).tasks[0],
+      title: '周会: Q3/Q4?* <终版>',
+    })
+
+    expect(downloadName).toBe('周会_ Q3_Q4__ _终版_.md')
+    clickSpy.mockRestore()
+  })
 })

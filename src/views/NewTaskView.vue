@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watch } from 'vue'
+import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
   supabase, formatFileSize, formatDuration,
@@ -221,6 +221,7 @@ async function startRecording() {
     source.connect(analyser.value)
     drawWaveform()
   } catch (err) {
+    disposeRecording()
     fileError.value = '无法访问麦克风，请检查浏览器权限设置'
   }
 }
@@ -269,8 +270,37 @@ function stopRecording(autoStop = false) {
     animationId.value = null
   }
   audioContext.value?.close()
+  audioStream.value = null
+  audioContext.value = null
   if (autoStop === true) {
     durationNotice.value = `已达到单次录音上限 ${formatDuration(MAX_AUDIO_SECONDS)}，录音已自动停止；更长的内容请分段录制。`
+  }
+}
+
+// 卸载时不能走 stopRecording：它会通过 onstop 生成新音频。
+// 这里只释放麦克风、计时器、动画帧和 AudioContext，避免后台继续占用设备。
+function disposeRecording() {
+  const recorder = mediaRecorder.value
+  if (recorder && recorder.state !== 'inactive') {
+    recorder.onstop = null
+    recorder.stop()
+  }
+  mediaRecorder.value = null
+  audioStream.value?.getTracks().forEach(t => t.stop())
+  audioStream.value = null
+  isRecording.value = false
+  if (recordingTimer.value) {
+    clearInterval(recordingTimer.value)
+    recordingTimer.value = null
+  }
+  if (animationId.value) {
+    cancelAnimationFrame(animationId.value)
+    animationId.value = null
+  }
+  const ctx = audioContext.value
+  audioContext.value = null
+  if (ctx && ctx.state !== 'closed') {
+    void ctx.close().catch(() => {})
   }
 }
 
@@ -301,6 +331,15 @@ function reRecord() {
 }
 
 const creating = ref(false)
+
+onUnmounted(() => {
+  disposeRecording()
+  if (audioUrl.value) {
+    URL.revokeObjectURL(audioUrl.value)
+    audioUrl.value = ''
+  }
+  previewAudio.value?.pause()
+})
 
 
 async function saveTaskTags(taskId: string, userId: string) {
