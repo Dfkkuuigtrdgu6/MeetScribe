@@ -4,6 +4,10 @@ node_modules/
 # Production build
 dist/
 
+# Test artifacts
+coverage/
+test-results/
+
 # Local env files
 .env
 .env.local

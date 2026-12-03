@@ -1,0 +1,176 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import TaskListView from '../../src/views/TaskListView.vue'
+import { installTables } from '../helpers/fakeSupabase'
+import { makeProject, makeTask } from '../helpers/fixtures'
+import { readBlob } from '../helpers/blob'
+import { mountWithRouter } from '../helpers/mountWithRouter'
+
+const projects = [makeProject({ id: 'p1', name: '产品会议' }), makeProject({ id: 'p2', name: '客户访谈' })]
+
+function buildTasks() {
+  const statuses = ['completed', 'transcribing', 'failed', 'cancelled']
+  return Array.from({ length: 12 }, (_, i) => {
+    const status = statuses[i % statuses.length]
+    return makeTask({
+      id: `t${i}`,
+      title: i < 3 ? `产品周会 ${i}` : `任务 ${i}`,
+      status,
+      progress: status === 'completed' ? 100 : 30,
+      project_id: i % 2 === 0 ? 'p1' : 'p2',
+      project: i % 2 === 0 ? projects[0] : projects[1],
+      audio_duration: i * 60,
+      created_at: `2026-12-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`,
+    })
+  })
+}
+
+async function mountList(tables: Record<string, any>) {
+  const calls = installTables(tables)
+  const { wrapper, router } = await mountWithRouter(TaskListView, {}, '/tasks')
+  await flushPromises()
+  return { wrapper, router, calls }
+}
+
+describe('TaskListView', () => {
+  beforeEach(() => {
+    window.confirm = vi.fn(() => true)
+    window.alert = vi.fn()
+  })
+
+  it('展示总数、分页与筛选摘要', async () => {
+    const { wrapper } = await mountList({
+      tasks: { data: buildTasks(), error: null },
+      projects: { data: projects, error: null },
+    })
+
+    expect(wrapper.find('.filter-summary').text()).toContain('显示 12 / 12 个任务')
+    expect(wrapper.findAll('.data-table tbody tr')).toHaveLength(10)
+    expect(wrapper.find('.page-info').text()).toBe('1 / 2')
+    expect((wrapper.vm as any).totalPages).toBe(2)
+  })
+
+  it('搜索标题/摘要并重置页码，清空筛选可恢复', async () => {
+    const { wrapper } = await mountList({
+      tasks: { data: buildTasks(), error: null },
+      projects: { data: projects, error: null },
+    })
+
+    await wrapper.find('input[type="search"]').setValue('周会')
+    expect((wrapper.vm as any).filteredTasks).toHaveLength(3)
+    expect(wrapper.find('.filter-summary').text()).toContain('显示 3 / 12 个任务')
+
+    await wrapper.find('.clear-filters').trigger('click')
+    expect((wrapper.vm as any).filteredTasks).toHaveLength(12)
+    expect((wrapper.vm as any).searchQuery).toBe('')
+  })
+
+  it('按状态与项目筛选', async () => {
+    const { wrapper } = await mountList({
+      tasks: { data: buildTasks(), error: null },
+      projects: { data: projects, error: null },
+    })
+
+    await wrapper.findAll('select')[0].setValue('cancelled')
+    expect((wrapper.vm as any).filteredTasks).toHaveLength(3)
+    expect((wrapper.vm as any).filteredTasks.every((t: any) => t.status === 'cancelled')).toBe(true)
+
+    await wrapper.findAll('select')[0].setValue('')
+    await wrapper.findAll('select')[1].setValue('p1')
+    expect((wrapper.vm as any).filteredTasks).toHaveLength(6)
+  })
+
+  it('支持按录音时长倒序与页码切换', async () => {
+    const { wrapper } = await mountList({
+      tasks: { data: buildTasks(), error: null },
+      projects: { data: projects, error: null },
+    })
+
+    await wrapper.findAll('select')[2].setValue('duration_desc')
+    expect((wrapper.vm as any).filteredTasks[0].audio_duration).toBe(11 * 60)
+
+    await wrapper.find('button[aria-label="下一页"]').trigger('click')
+    expect((wrapper.vm as any).currentPage).toBe(2)
+    expect(wrapper.findAll('.data-table tbody tr')).toHaveLength(2)
+    expect(wrapper.find('.page-info').text()).toBe('2 / 2')
+  })
+
+  it('本页全选与取消全选', async () => {
+    const { wrapper } = await mountList({
+      tasks: { data: buildTasks(), error: null },
+      projects: { data: projects, error: null },
+    })
+
+    await wrapper.find('thead .check-btn').trigger('click')
+    expect((wrapper.vm as any).selectedIds.size).toBe(10)
+    expect(wrapper.find('.selected-count').text()).toContain('已选 10 项')
+
+    await wrapper.find('thead .check-btn').trigger('click')
+    expect((wrapper.vm as any).selectedIds.size).toBe(0)
+  })
+
+  it('取消处理会把状态写为 cancelled 而不是 completed', async () => {
+    const tasks = buildTasks()
+    const { wrapper, calls } = await mountList({
+      tasks: { data: tasks, error: null },
+      projects: { data: projects, error: null },
+    })
+
+    await (wrapper.vm as any).cancelTask('t1')
+    const update = calls.find((c) => c.table === 'tasks' && c.method === 'update')
+    expect(update?.args[0]).toMatchObject({ status: 'cancelled' })
+    expect(tasks.find((t) => t.id === 't1')!.status).toBe('cancelled')
+  })
+
+  it('删除失败提示错误且不移除任务', async () => {
+    const { wrapper } = await mountList({
+      tasks: [{ data: buildTasks(), error: null }, { data: null, error: { message: 'permission denied' } }],
+      projects: { data: projects, error: null },
+    })
+
+    await (wrapper.vm as any).deleteTask('t0')
+    expect(window.alert).toHaveBeenCalledWith(expect.stringContaining('permission denied'))
+    expect((wrapper.vm as any).tasks).toHaveLength(12)
+  })
+
+  it('删除成功后本地移除任务', async () => {
+    const { wrapper } = await mountList({
+      tasks: { data: buildTasks(), error: null },
+      projects: { data: projects, error: null },
+    })
+
+    await (wrapper.vm as any).deleteTask('t0')
+    expect((wrapper.vm as any).tasks).toHaveLength(11)
+  })
+
+  it('加载失败展示可重试的错误态', async () => {
+    const { wrapper } = await mountList({
+      tasks: { data: null, error: { message: 'network down' } },
+      projects: { data: [], error: null },
+    })
+
+    expect(wrapper.find('[role="alert"].empty-state').text()).toContain('任务暂时无法加载')
+    expect(wrapper.find('[role="alert"] button').text()).toContain('重新加载')
+    expect(wrapper.find('.data-table').exists()).toBe(false)
+  })
+
+  it('导出任务生成包含标题、摘要与状态的 Markdown', async () => {
+    const { wrapper } = await mountList({
+      tasks: { data: buildTasks(), error: null },
+      projects: { data: projects, error: null },
+    })
+
+    let captured: Blob | null = null
+    ;(URL.createObjectURL as any).mockImplementation((blob: Blob) => {
+      captured = blob
+      return 'blob:export'
+    })
+
+    ;(wrapper.vm as any).exportTask((wrapper.vm as any).tasks[0])
+    const text = await readBlob(captured as unknown as Blob)
+
+    expect(text).toContain('# 产品周会 0')
+    expect(text).toContain('## 摘要')
+    expect(text).toContain('状态: 已完成')
+  })
+})

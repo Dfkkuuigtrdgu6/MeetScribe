@@ -81,6 +81,25 @@ function getSpeakerColor(speaker: string | null, index: number): string {
   return speakerColors[index % speakerColors.length]
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+// 转写文本来自语音识别结果，渲染前先转义，避免 XSS；
+// 搜索关键字也要转义正则元字符，否则输入 "(" 之类会让整页渲染报错。
+function highlightText(text: string): string {
+  const safe = escapeHtml(text)
+  const keyword = searchInTranscript.value.trim()
+  if (!keyword) return safe
+  const escapedKeyword = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return safe.replace(new RegExp(escapedKeyword, 'gi'), (match) => `<mark>${match}</mark>`)
+}
+
 async function loadData() {
   loading.value = true
   const [taskRes, segRes, minRes] = await Promise.all([
@@ -548,7 +567,7 @@ onUnmounted(() => {
                 <button class="mini-btn" @click.stop="cancelEditSegment">取消</button>
               </div>
             </div>
-            <p v-else class="seg-text" v-html="searchInTranscript ? seg.text.replace(new RegExp(searchInTranscript, 'gi'), m => `<mark>${m}</mark>`) : seg.text" />
+            <p v-else class="seg-text" v-html="highlightText(seg.text)" />
           </div>
         </div>
       </div>

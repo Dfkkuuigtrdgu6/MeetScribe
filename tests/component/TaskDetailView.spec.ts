@@ -1,0 +1,148 @@
+import { describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import TaskDetailView from '../../src/views/TaskDetailView.vue'
+import { findCall, installStorage, installTables } from '../helpers/fakeSupabase'
+import { makeMinutes, makeSegments, makeTask } from '../helpers/fixtures'
+import { readBlob } from '../helpers/blob'
+import { mountWithRouter } from '../helpers/mountWithRouter'
+
+async function mountDetail(segmentsData: any[] = makeSegments()) {
+  const calls = installTables({
+    tasks: { data: makeTask(), error: null },
+    transcript_segments: { data: segmentsData, error: null },
+    minutes: { data: makeMinutes(), error: null },
+  })
+  installStorage()
+  const { wrapper, router } = await mountWithRouter(
+    TaskDetailView,
+    { props: { id: 't1' } },
+    '/tasks/t1',
+  )
+  await flushPromises()
+  return { wrapper, router, calls }
+}
+
+describe('TaskDetailView', () => {
+  it('加载任务信息、状态、摘要与转写片段', async () => {
+    const { wrapper } = await mountDetail()
+
+    expect(wrapper.find('.toolbar-title h1').text()).toBe('产品评审会')
+    expect(wrapper.find('.status-badge').text()).toContain('已完成')
+    expect(wrapper.find('.summary-text').text()).toBe('会议确认预算与排期。')
+    expect(wrapper.findAll('.segment')).toHaveLength(2)
+  })
+
+  it('四个纪要页签切换展示要点/待办/决议', async () => {
+    const { wrapper } = await mountDetail()
+
+    await wrapper.findAll('.tab-btn').find((b) => b.text() === '要点')!.trigger('click')
+    expect(wrapper.findAll('.point-item')).toHaveLength(2)
+
+    await wrapper.findAll('.tab-btn').find((b) => b.text() === '待办')!.trigger('click')
+    expect(wrapper.findAll('.todo-item')).toHaveLength(2)
+    expect(wrapper.findAll('.todo-item')[1].classes()).toContain('done')
+
+    await wrapper.findAll('.tab-btn').find((b) => b.text() === '决议')!.trigger('click')
+    expect(wrapper.findAll('.decision-item')).toHaveLength(1)
+  })
+
+  it('编辑模式可修改待办并保存到 minutes', async () => {
+    const { wrapper, calls } = await mountDetail()
+    await wrapper.findAll('.tab-btn').find((b) => b.text() === '待办')!.trigger('click')
+    await wrapper.findAll('button').find((b) => b.text().includes('编辑'))!.trigger('click')
+
+    expect(wrapper.findAll('.todo-check')).toHaveLength(2)
+    await wrapper.findAll('.todo-check')[0].trigger('click')
+    expect((wrapper.vm as any).minutes.todos[0].done).toBe(true)
+
+    await wrapper.findAll('button').find((b) => b.text().includes('保存'))!.trigger('click')
+    await flushPromises()
+
+    const update = findCall(calls, 'minutes', 'update')
+    expect(update?.args[0].todos[0].done).toBe(true)
+  })
+
+  it('转写搜索按关键字过滤', async () => {
+    const { wrapper } = await mountDetail()
+    ;(wrapper.vm as any).searchInTranscript = '预算'
+    await flushPromises()
+
+    expect((wrapper.vm as any).filteredSegments).toHaveLength(1)
+    expect(wrapper.findAll('.segment')).toHaveLength(1)
+  })
+
+  it('搜索关键字含正则元字符时不会导致渲染报错', async () => {
+    const { wrapper } = await mountDetail()
+    ;(wrapper.vm as any).searchInTranscript = '('
+    await flushPromises()
+
+    expect(wrapper.findAll('.segment')).toHaveLength(0)
+    expect(wrapper.findAll('.segment').length).toBe((wrapper.vm as any).filteredSegments.length)
+  })
+
+  it('转写文本中的 HTML 会被转义，不会执行注入标签', async () => {
+    const { wrapper } = await mountDetail([
+      {
+        id: 'x1',
+        task_id: 't1',
+        speaker: '发言人 1',
+        speaker_index: 0,
+        start_time: 0,
+        end_time: 5,
+        text: '<img src=x onerror="window.__xss=1">危险内容',
+        created_at: '2026-12-03T00:00:00.000Z',
+      },
+    ])
+    ;(wrapper.vm as any).searchInTranscript = '危险'
+    await flushPromises()
+
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.find('mark').text()).toBe('危险')
+    expect(wrapper.text()).toContain('<img src=x')
+  })
+
+  it('编辑单条转写并保存', async () => {
+    const { wrapper, calls } = await mountDetail()
+    ;(wrapper.vm as any).editingSegmentId = 's1'
+    ;(wrapper.vm as any).editingText = '修改后的文本'
+    await (wrapper.vm as any).saveSegment()
+    await flushPromises()
+
+    expect(findCall(calls, 'transcript_segments', 'update')?.args[0]).toEqual({
+      text: '修改后的文本',
+    })
+    expect((wrapper.vm as any).segments[0].text).toBe('修改后的文本')
+  })
+
+  it('导出 Markdown 包含摘要、待办勾选状态与转写全文', async () => {
+    const { wrapper } = await mountDetail()
+    let captured: Blob | null = null
+    ;(URL.createObjectURL as any).mockImplementation((blob: Blob) => {
+      captured = blob
+      return 'blob:export'
+    })
+
+    ;(wrapper.vm as any).exportContent('markdown')
+    const text = await readBlob(captured as unknown as Blob)
+
+    expect(text).toContain('# 产品评审会')
+    expect(text).toContain('## 会议摘要')
+    expect(text).toContain('- [ ] 完成开发 (张三, 2026-12-20)')
+    expect(text).toContain('- [x] 准备发布材料')
+    expect(text).toContain('## 转写全文')
+    expect(text).toContain('[发言人 1] 我们先确认预算和排期。')
+  })
+
+  it('重新处理会重置状态并跳转处理页', async () => {
+    const { wrapper, router, calls } = await mountDetail()
+    await (wrapper.vm as any).reprocess()
+    await flushPromises()
+
+    expect(findCall(calls, 'tasks', 'update')?.args[0]).toMatchObject({
+      status: 'queued',
+      progress: 0,
+      error_message: null,
+    })
+    expect(router.currentRoute.value.fullPath).toBe('/tasks/t1/process')
+  })
+})
