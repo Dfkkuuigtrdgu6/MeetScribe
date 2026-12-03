@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
+import { Packer } from 'docx'
+import JSZip from 'jszip'
 import TaskDetailView from '../../src/views/TaskDetailView.vue'
 import { findCall, installStorage, installTables } from '../helpers/fakeSupabase'
 import { makeMinutes, makeSegments, makeTask } from '../helpers/fixtures'
@@ -137,6 +139,52 @@ describe('TaskDetailView', () => {
     expect(text).not.toContain('准备发布材料 ()')
     expect(text).toContain('## 转写全文')
     expect(text).toContain('[发言人 1] 我们先确认预算和排期。')
+  })
+
+  it('导出 Word 生成可解析的 .docx，包含摘要、待办表格与转写全文', async () => {
+    const { wrapper } = await mountDetail()
+    let captured: Blob | null = null
+    let downloadName = ''
+    ;(URL.createObjectURL as any).mockImplementation((blob: Blob) => {
+      captured = blob
+      return 'blob:word'
+    })
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloadName = this.download
+    })
+
+    await wrapper.find('.export-wrapper > button').trigger('click')
+    expect(wrapper.findAll('.export-menu button').map(button => button.text())).toContain('Word (.docx)')
+
+    await (wrapper.vm as any).exportWord()
+    await flushPromises()
+
+    expect(downloadName).toBe('产品评审会.docx')
+    expect(captured).not.toBeNull()
+    const zip = await JSZip.loadAsync(captured as Blob)
+    const xml = await zip.file('word/document.xml')?.async('string')
+    expect(xml).toContain('产品评审会')
+    expect(xml).toContain('会议摘要')
+    expect(xml).toContain('预算已确认')
+    expect(xml).toContain('完成开发')
+    expect(xml).toContain('张三')
+    expect(xml).toContain('按原计划月底上线')
+    expect(xml).toContain('转写全文')
+    expect(xml).toContain('我们先确认预算和排期。')
+    clickSpy.mockRestore()
+  })
+
+  it('Word 生成失败时展示错误并复位导出状态', async () => {
+    const { wrapper } = await mountDetail()
+    const packerSpy = vi.spyOn(Packer, 'toBlob').mockRejectedValueOnce(new Error('docx failed'))
+
+    await (wrapper.vm as any).exportWord()
+    await flushPromises()
+
+    expect((wrapper.vm as any).exportingWord).toBe(false)
+    expect((wrapper.vm as any).saveError).toContain('Word 导出失败')
+    expect(wrapper.find('.save-error').text()).toContain('docx failed')
+    packerSpy.mockRestore()
   })
 
   it('重新处理会重置状态并跳转处理页', async () => {
