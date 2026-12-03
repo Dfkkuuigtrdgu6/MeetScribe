@@ -27,6 +27,58 @@ const SYSTEM_PROMPT = `你是一位专业的会议纪要助手。用户会给你
 6. done 字段永远填 false
 7. 只输出 JSON，不要解释、不要 markdown 代码块、不要前后任何文字`
 
+type UnknownRecord = Record<string, unknown>
+
+function asRecord(value: unknown): UnknownRecord {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as UnknownRecord : {}
+}
+
+function asText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function normalizeKeyPoints(value: unknown) {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((item, index) => {
+      const record = typeof item === 'string' ? { text: item } : asRecord(item)
+      return {
+        id: asText(record.id) || String(index + 1),
+        text: asText(record.text),
+      }
+    })
+    .filter((item) => item.text.length > 0)
+}
+
+function normalizeTodos(value: unknown) {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((item, index) => {
+      const record = typeof item === 'string' ? { text: item } : asRecord(item)
+      return {
+        id: asText(record.id) || String(index + 1),
+        text: asText(record.text),
+        assignee: asText(record.assignee),
+        due_date: asText(record.due_date),
+        done: record.done === true || record.done === 'true',
+      }
+    })
+    .filter((item) => item.text.length > 0)
+}
+
+function normalizeDecisions(value: unknown) {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((item, index) => {
+      const record = typeof item === 'string' ? { text: item } : asRecord(item)
+      return {
+        id: asText(record.id) || String(index + 1),
+        text: asText(record.text),
+      }
+    })
+    .filter((item) => item.text.length > 0)
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
@@ -56,7 +108,7 @@ Deno.serve(async (req) => {
     // 1. 校验任务状态，防止重复生成或对已取消任务继续写库
     const { data: task, error: taskErr } = await supabase
       .from('tasks')
-      .select('status')
+      .select('status, template_id')
       .eq('id', taskId)
       .eq('user_id', userId)
       .maybeSingle()
@@ -72,6 +124,21 @@ Deno.serve(async (req) => {
     }
     if (task.status !== 'summarizing') {
       return jsonResponse({ error: '任务状态不允许生成纪要', task_id: taskId }, 409)
+    }
+
+    // 读取用户选择的模板，作为额外要求拼到系统提示词中；模板缺失时回退默认提示词
+    let systemPrompt = SYSTEM_PROMPT
+    if (task.template_id) {
+      const { data: template, error: templateErr } = await supabase
+        .from('templates')
+        .select('prompt')
+        .eq('id', task.template_id)
+        .maybeSingle()
+      if (templateErr) {
+        console.warn(`[summarize] 模板读取失败，使用默认提示词: ${templateErr.message}`)
+      } else if (typeof template?.prompt === 'string' && template.prompt.trim()) {
+        systemPrompt = `${SYSTEM_PROMPT}\n\n用户选择的会议模板要求：\n${template.prompt.trim()}`
+      }
     }
 
     // 2. 读取该任务的所有转录片段
@@ -120,7 +187,7 @@ Deno.serve(async (req) => {
         response_format: { type: 'json_object' },
         temperature: 0.3,
         messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'system', content: systemPrompt },
           { role: 'user', content: `请为以下转录文本生成会议纪要：\n\n${fullText}` },
         ],
       }),
@@ -146,11 +213,11 @@ Deno.serve(async (req) => {
       throw new Error(`DeepSeek 返回的 JSON 无法解析: ${content.slice(0, 200)}`)
     }
 
-    // 统一字段类型，避免模型返回非数组时前端渲染报错
-    const summaryText = typeof minutesData.summary === 'string' ? minutesData.summary : ''
-    const keyPoints = Array.isArray(minutesData.key_points) ? minutesData.key_points : []
-    const todos = Array.isArray(minutesData.todos) ? minutesData.todos : []
-    const decisions = Array.isArray(minutesData.decisions) ? minutesData.decisions : []
+    // 统一字段类型，逐项归一化，避免模型返回字符串/空项时前端渲染报错
+    const summaryText = typeof minutesData.summary === 'string' ? minutesData.summary.trim() : ''
+    const keyPoints = normalizeKeyPoints(minutesData.key_points)
+    const todos = normalizeTodos(minutesData.todos)
+    const decisions = normalizeDecisions(minutesData.decisions)
 
     // 7. 写库前再检查一次取消状态
     const { data: current } = await supabase

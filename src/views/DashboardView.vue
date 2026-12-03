@@ -135,12 +135,12 @@ onMounted(loadData)
         <div class="model-item">
           <Cpu :size="16" />
           <span class="model-label">ASR</span>
-          <span class="model-name">SenseVoiceSmall</span>
+          <span class="model-name">Paraformer-v2</span>
         </div>
         <div class="model-item">
           <Brain :size="16" />
           <span class="model-label">LLM</span>
-          <span class="model-name">Qwen3-8B</span>
+          <span class="model-name">DeepSeek</span>
         </div>
       </div>
     </div>

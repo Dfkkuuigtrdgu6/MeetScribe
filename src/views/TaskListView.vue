@@ -169,13 +169,18 @@ async function cancelTask(id: string) {
   if (t) t.status = 'cancelled'
 }
 
+function safeExportFileName(title: string): string {
+  const safe = (title || '').trim().replace(/[\\/:*?"<>|]/g, '_').replace(/[\r\n\t]/g, ' ').slice(0, 80)
+  return safe || '会议纪要'
+}
+
 function exportTask(task: Task) {
   const content = `# ${task.title}\n\n## 摘要\n${task.summary_preview || ''}\n\n## 基本信息\n- 创建时间: ${formatDateTime(task.created_at)}\n- 时长: ${formatDuration(task.audio_duration)}\n- 状态: ${STATUS_LABELS[task.status]}\n`
   const blob = new Blob([content], { type: 'text/markdown' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `${task.title}.md`
+  a.download = `${safeExportFileName(task.title)}.md`
   a.click()
   URL.revokeObjectURL(url)
 }

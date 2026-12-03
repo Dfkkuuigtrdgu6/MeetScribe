@@ -74,14 +74,35 @@ describe('TodoSummary', () => {
     expect(router.currentRoute.value.fullPath).toBe('/tasks/t1')
   })
 
-  it('加载失败时展示空状态而不是崩溃', async () => {
+  it('加载失败时展示可重试错误态，而不是误报全部完成', async () => {
     const { wrapper } = await mountSummary({
       minutes: { data: null, error: { message: 'boom' } },
       tasks: { data: [], error: null },
     })
 
-    expect(wrapper.text()).toContain('所有任务都已完成')
+    expect(wrapper.find('[role="alert"]').text()).toContain('待办加载失败')
+    expect(wrapper.text()).not.toContain('所有任务都已完成')
+    expect(wrapper.find('.retry-btn').text()).toContain('重新加载')
     expect((wrapper.vm as any).loading).toBe(false)
+  })
+
+  it('历史字符串待办切换时转换为对象，不会破坏数据', async () => {
+    const legacyRows = [{ id: 'm1', task_id: 't1', todos: ['写周报', '整理会议记录'] }]
+    const { wrapper, calls } = await mountSummary({
+      minutes: [
+        { data: legacyRows, error: null },
+        { data: { id: 'm1', todos: ['写周报', '整理会议记录'] }, error: null },
+        { data: null, error: null },
+      ],
+    })
+
+    expect(wrapper.text()).toContain('写周报')
+    await wrapper.find('.todo-status').trigger('click')
+    await flushPromises()
+
+    const update = findCall(calls, 'minutes', 'update')
+    expect(update?.args[0].todos[0]).toMatchObject({ text: '写周报', done: true })
+    expect(update?.args[0].todos[1]).toMatchObject({ text: '整理会议记录', done: false })
   })
 
   it('兼容 todos 为 null 的历史数据', async () => {

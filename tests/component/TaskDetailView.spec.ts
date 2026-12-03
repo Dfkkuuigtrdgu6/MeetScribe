@@ -39,6 +39,21 @@ describe('TaskDetailView', () => {
     expect(wrapper.findAll('.segment')).toHaveLength(2)
   })
 
+  it('任务加载失败时展示可重试错误态，不渲染空三栏', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { wrapper } = await mountDetail(makeSegments(), undefined, undefined, {
+      data: null,
+      error: { message: 'permission denied' },
+    })
+
+    expect(wrapper.find('.load-error').text()).toContain('任务加载失败')
+    expect(wrapper.find('.retry-btn').text()).toContain('重新加载')
+    expect(wrapper.find('.three-column').exists()).toBe(false)
+    expect((wrapper.vm as any).loading).toBe(false)
+    expect(consoleError).toHaveBeenCalled()
+    consoleError.mockRestore()
+  })
+
   it('四个纪要页签切换展示要点/待办/决议', async () => {
     const { wrapper } = await mountDetail()
 

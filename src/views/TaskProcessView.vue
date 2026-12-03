@@ -50,7 +50,7 @@ const steps = [
 const stepStatuses = computed(() => {
   if (!task.value) return []
   const currentStatus = task.value.status
-  const statusOrder: TaskStatus[] = ['queued', 'transcribing', 'summarizing', 'completed']
+  const statusOrder: TaskStatus[] = ['uploading', 'segmenting', 'transcribing', 'summarizing', 'completed']
 
   if (currentStatus === 'failed') {
     // failed 不在 statusOrder 中，必须用 current_step 判断失败发生在哪一步
@@ -62,6 +62,11 @@ const stepStatuses = computed(() => {
     }))
   }
   if (currentStatus === 'completed') return steps.map(step => ({ ...step, state: 'done', progress: 100 }))
+  if (currentStatus === 'uploading' || currentStatus === 'segmenting') {
+    return steps.map((step, index) => index === 0
+      ? { ...step, state: 'active', progress: task.value?.progress || 0 }
+      : { ...step, state: 'pending', progress: 0 })
+  }
 
   const currentIdx = statusOrder.indexOf(currentStatus)
   return steps.map((step) => {
@@ -96,10 +101,10 @@ async function loadTask() {
 
   if (data.status === 'queued') {
     startProcessing()
-  } else if (data.status === 'transcribing' || data.status === 'summarizing') {
+  } else if (['uploading', 'segmenting', 'transcribing', 'summarizing'].includes(data.status)) {
     // 刷新页面时只恢复轮询，绝不能再触发一次 transcribe
-    progress.value = data.progress || (data.status === 'summarizing' ? 70 : 30)
-    statusText.value = data.status === 'summarizing' ? '正在生成纪要...' : '正在识别语音...'
+    progress.value = data.progress || (data.status === 'summarizing' ? 70 : data.status === 'segmenting' ? 50 : 10)
+    statusText.value = data.status === 'summarizing' ? '正在生成纪要...' : data.status === 'segmenting' ? '正在整理转写分段...' : data.status === 'uploading' ? '正在准备音频...' : '正在识别语音...'
     pollStatus()
   } else if (data.status === 'completed') {
     progress.value = 100
@@ -182,7 +187,13 @@ const pollStatus = async () => {
       task.value.current_step = data.current_step
     }
 
-    if (data.status === 'transcribing') {
+    if (data.status === 'uploading') {
+      progress.value = 10
+      statusText.value = '正在准备音频...'
+    } else if (data.status === 'segmenting') {
+      progress.value = 50
+      statusText.value = '正在整理转写分段...'
+    } else if (data.status === 'transcribing') {
       progress.value = 30
       statusText.value = '正在识别语音...'
     } else if (data.status === 'summarizing') {
@@ -355,6 +366,7 @@ onUnmounted(() => {
       <!-- Left: Steps -->
       <div class="steps-panel">
         <h2 class="panel-title">处理进度</h2>
+        <p v-if="task.status === 'queued' || isProcessing" class="status-text">{{ statusText }}</p>
         <div class="steps-list">
           <div
             v-for="(step, i) in stepStatuses"
@@ -555,6 +567,12 @@ onUnmounted(() => {
   font-size: 16px;
   font-weight: 600;
   margin-bottom: 20px;
+}
+
+.status-text {
+  margin: -8px 0 12px;
+  font-size: 13px;
+  color: var(--color-primary-600);
 }
 
 .steps-list {
