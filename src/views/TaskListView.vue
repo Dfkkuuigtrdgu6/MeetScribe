@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { supabase, formatDateTime, formatDuration, STATUS_LABELS, type Task, type Project, type TaskStatus } from '../lib/supabase'
+import { supabase, formatDateTime, formatDuration, STATUS_LABELS, removePrivateAudio, type Task, type Project, type TaskStatus } from '../lib/supabase'
 import StatusBadge from '../components/StatusBadge.vue'
 import {
   Search,
@@ -102,10 +102,20 @@ function toggleSelectAll() {
 
 async function deleteTask(id: string) {
   if (!confirm('确定要删除这个任务吗？')) return
+  const task = tasks.value.find(t => t.id === id)
   const { error } = await supabase.from('tasks').delete().eq('id', id)
   if (error) {
     alert(`删除失败：${error.message}`)
     return
+  }
+  // 数据库行删除后，尽量清理对应的私有音频对象，避免 Storage 残留
+  if (task?.audio_storage_path) {
+    try {
+      await removePrivateAudio(task.audio_storage_path)
+    } catch (err) {
+      console.error('删除音频失败:', err)
+      alert('任务记录已删除，但音频文件清理失败，可稍后在 Storage 中手动处理。')
+    }
   }
   tasks.value = tasks.value.filter(t => t.id !== id)
   selectedIds.value.delete(id)
@@ -116,23 +126,45 @@ async function batchDelete() {
   if (selectedIds.value.size === 0) return
   if (!confirm(`确定要删除选中的 ${selectedIds.value.size} 个任务吗？`)) return
   const ids = Array.from(selectedIds.value)
+  const audioPaths = tasks.value
+    .filter(t => selectedIds.value.has(t.id) && t.audio_storage_path)
+    .map(t => t.audio_storage_path as string)
+
   const { error } = await supabase.from('tasks').delete().in('id', ids)
   if (error) {
     alert(`批量删除失败：${error.message}`)
     return
   }
+
+  if (audioPaths.length > 0) {
+    const results = await Promise.allSettled(audioPaths.map(path => removePrivateAudio(path)))
+    const failed = results.filter(r => r.status === 'rejected')
+    if (failed.length > 0) {
+      console.error('部分音频清理失败:', failed)
+      alert(`任务记录已删除，但 ${failed.length} 个音频文件清理失败，可稍后在 Storage 中手动处理。`)
+    }
+  }
+
   tasks.value = tasks.value.filter(t => !selectedIds.value.has(t.id))
   selectedIds.value.clear()
   currentPage.value = Math.min(currentPage.value, totalPages.value)
 }
 
 async function reprocess(id: string) {
-  await supabase.from('tasks').update({ status: 'queued', progress: 0, error_message: null, updated_at: new Date().toISOString() }).eq('id', id)
+  const { error } = await supabase.from('tasks').update({ status: 'queued', progress: 0, error_message: null, updated_at: new Date().toISOString() }).eq('id', id)
+  if (error) {
+    alert(`重新处理失败：${error.message}`)
+    return
+  }
   router.push(`/tasks/${id}/process`)
 }
 
 async function cancelTask(id: string) {
-  await supabase.from('tasks').update({ status: 'cancelled', updated_at: new Date().toISOString() }).eq('id', id)
+  const { error } = await supabase.from('tasks').update({ status: 'cancelled', updated_at: new Date().toISOString() }).eq('id', id)
+  if (error) {
+    alert(`取消失败：${error.message}`)
+    return
+  }
   const t = tasks.value.find(x => x.id === id)
   if (t) t.status = 'cancelled'
 }

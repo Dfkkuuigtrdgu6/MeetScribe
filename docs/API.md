@@ -4,9 +4,18 @@
 
 > 受 Supabase Edge Function 约 150 秒请求空闲超时限制，产品侧限制**单次音频最长 2 分钟**；录音达到 2 分钟会自动停止并提示分段录制，新建页上传超过 2 分钟的音频会被拒绝。
 
-## 接口地址
+## 接口地址与鉴权
 
-已部署到云端，前端用 `supabase.functions.invoke()` 调用，无需手写 URL。
+前端用 `supabase.functions.invoke()` 调用，SDK 会自动附带当前登录会话的 `Authorization: Bearer <access_token>`，无需手写 URL。
+
+两个函数都启用了双重校验：
+
+1. 平台层：`supabase/config.toml` 中 `[functions.transcribe]`、`[functions.summarize]` 设置 `verify_jwt = true`。
+2. 函数内部：`_shared/auth.ts` 调 `auth.getUser(token)` 再验证一次，并用该用户 id 过滤 `tasks`。因为函数使用 service role（绕过 RLS），不能只依赖数据库策略。
+
+**未携带或携带无效 JWT** 返回 HTTP 401；**任务不存在或不属于当前用户** 返回 HTTP 404；`transcribe` 还会校验音频对象路径必须以 `${user_id}/` 开头，否则返回 HTTP 403。
+
+> 部署状态：仓库内是源码与迁移，是否已同步到线上项目需执行 `supabase db push` 与 `supabase functions deploy transcribe summarize` 后确认；仅提交源码不会自动更新云端函数。
 
 ## 1. transcribe（语音转文字）
 
@@ -111,7 +120,7 @@ if (task.status === 'queued') {
 - **时长限制**：单次音频最长 2 分钟。录音到 2 分钟自动停止；上传超过 2 分钟的文件会被前端拒绝，并提示分段录制。
 - **平台超时**：Supabase Edge Function 请求空闲超时约 150 秒，`transcribe` 内部轮询上限约 130 秒，超时后任务会写为 `failed`，由前端提示重试。
 - **触发链**：`transcribe` 完成后不会自动触发 `summarize`，需要前端轮询到 `summarizing` 后主动触发。以后可改为数据库触发器自动串联。
-- **JWT 校验**：当前部署时关闭了 JWT 验证（`--no-verify-jwt`），任何知道 URL 的人都能触发。属于第二批待修复项，上线前需要打开并做用户归属校验。
+- **鉴权**：两个函数都要求有效用户 JWT，并校验任务 `user_id` 归属；`transcribe` 额外校验音频路径前缀。历史版本关闭 JWT 的问题已修复，但需要重新部署云端函数才会生效。
 - **取消**：取消是"尽力而为"。若第三方识别请求已经发出，无法撤回，但后续进度与状态写入会跳过 `cancelled` 任务，不会覆盖取消状态。
 
 ## 5. 调试

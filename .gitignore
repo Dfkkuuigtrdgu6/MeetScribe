@@ -8,6 +8,9 @@ dist/
 coverage/
 test-results/
 
+# TypeScript incremental build cache
+*.tsbuildinfo
+
 # Local env files
 .env
 .env.local

@@ -27,7 +27,8 @@ tests/
 ├─ unit/                        # 纯函数与模块状态
 │  ├─ format.spec.ts
 │  ├─ pendingAudio.spec.ts
-│  └─ auth.spec.ts
+│  ├─ auth.spec.ts
+│  └─ storage.spec.ts
 ├─ component/                   # 组件 / 页面级行为
 │  ├─ App.spec.ts
 │  ├─ StatusBadge.spec.ts
@@ -54,19 +55,20 @@ tests/
 
 每个用例开始前，`tests/setup.ts` 会重置调用记录并恢复默认返回值（空表、未登录、Edge Function 返回成功）。
 
-## 用例清单（13 个文件 / 102 条）
+## 用例清单（14 个文件 / 107 条）
 
 | 文件 | 数量 | 覆盖点 |
 | --- | ---: | --- |
 | `unit/format.spec.ts` | 8 | 时长/文件大小/日期/时间格式化边界，8 种状态字典 |
 | `unit/pendingAudio.spec.ts` | 3 | 工作台→新建页的一次性文件交接 |
 | `unit/auth.spec.ts` | 3 | `initAuth`、未登录、`signOut` |
+| `unit/storage.spec.ts` | 3 | 空路径跳过、删除成功、Storage 返回错误时抛异常 |
 | `component/App.spec.ts` | 6 | 侧边栏导航、激活态、快速录音、退出登录、折叠 |
 | `component/StatusBadge.spec.ts` | 10 | 状态标签与配色（含 cancelled）、状态圆点 |
 | `component/LoginView.spec.ts` | 8 | 空值/短密码/两次不一致校验、登录跳转、错误提示、注册自动登录、密码可见性、模式切换 |
 | `component/DashboardView.spec.ts` | 7 | 今日/待处理/已完成统计、最近任务上限、错误态与重试、文件导入交接、模板跳转、空状态 |
 | `component/NewTaskView.spec.ts` | 12 | 格式/大小校验、标题回填、空音频拦截、交接横幅、未登录、上传+建任务+跳转、创建失败、标签去重关联、超过 2 分钟拒绝、上传孤儿清理、录音到 2 分钟自动停止 |
-| `component/TaskListView.spec.ts` | 10 | 总数/分页/筛选摘要、搜索与清空、状态/项目筛选、排序、全选、取消状态、删除失败与成功、错误态、Markdown 导出 |
+| `component/TaskListView.spec.ts` | 12 | 总数/分页/筛选摘要、搜索与清空、状态/项目筛选、排序、全选、取消状态、删除失败、删除成功并清理音频、音频清理失败提示、批量删除清理、错误态、Markdown 导出 |
 | `component/TaskDetailView.spec.ts` | 14 | 任务信息、四页签、编辑待办保存、搜索过滤、正则元字符安全、HTML 转义、单条转写保存、Markdown 导出、Word 导出结构与失败处理、重新处理、纪要保存失败、转写保存失败、重新处理失败 |
 | `component/TaskProcessView.spec.ts` | 11 | 完成态步骤、识别中进度、失败重试、取消、轮询只触发一次 summarize 并停止、刷新不重复触发 transcribe、失败步骤条、取消态、轮询超时、取消失败、重试失败 |
 | `component/TodoSummary.spec.ts` | 6 | 分组统计、勾选写回、失败回滚、跳转详情、加载失败、`todos=null` 兼容 |
@@ -76,10 +78,10 @@ tests/
 
 | 指标 | 结果 |
 | --- | ---: |
-| 语句 Statements | 87.25% |
-| 分支 Branches | 80.27% |
-| 函数 Functions | 50.57% |
-| 行 Lines | 87.25% |
+| 语句 Statements | 87.42% |
+| 分支 Branches | 80.00% |
+| 函数 Functions | 51.14% |
+| 行 Lines | 87.42% |
 
 说明：`Functions` 偏低主要是 Vue 模板中的内联事件处理函数未逐一触发（例如播放器倍速、音量、波形点击、录音分支）；核心业务路径与数据读写均已覆盖。`App.vue`、`StatusBadge.vue`、`pendingAudio.ts` 达到 100% 语句覆盖，`supabase.ts` 达到 100% 语句/行覆盖。
 
@@ -108,11 +110,19 @@ tests/
 6. **文件名校验**：标题中的 `\ / : * ? " < > |` 会替换为 `_`，避免 Windows 保存失败。
 7. **测试**：新增 2 条用例，分别用 JSZip 解析生成的 `.docx` 校验正文结构，以及模拟 `Packer.toBlob` 失败校验错误提示；测试总数 100 → 102。
 
+## 第二批 P0 安全与数据修复（2026-12-03）
+
+1. **Edge Functions 鉴权**：新增 `_shared/auth.ts`，`transcribe` / `summarize` 先校验用户 JWT；任务查询、认领、进度、完成、失败回写都带 `user_id` 过滤；任务不属于当前用户返回 404。`config.toml` 为两个函数开启 `verify_jwt`。
+2. **音频路径越权**：`transcribe` 校验 `audio_storage_path` 必须以 `${user_id}/` 开头，避免伪造路径为他人音频生成签名 URL，返回 403。
+3. **删除任务清理音频**：`removePrivateAudio` 不再吞掉 Storage 错误；任务列表单删/批量删在删除数据库行后删除音频对象，失败时保留删除结果并给出可见提示。
+4. **纪要幂等**：新增迁移给 `minutes.task_id` 建唯一索引并清理历史重复；`summarize` 从“先删后插”改为 `upsert(onConflict: 'task_id')`，并发重试不会再产生两行纪要。
+5. **测试**：新增 Storage 单元测试 3 条、任务列表音频清理/失败提示/批量清理 3 条；测试总数 102 → 107，14 个文件全部通过。`esbuild` 对 4 个 Edge Function 源码做语法解析通过。
+
 ## 已记录、暂未修复的风险
 
 1. **详情页待办勾选只在编辑模式可用**：非编辑态没有勾选入口，需进入编辑再保存，属于交互取舍，答辩时可能被问到。
 2. **Edge Functions 未纳入自动测试**：`transcribe` / `summarize` 依赖 Deno、DashScope/DeepSeek 密钥与真实音频，当前仅通过接口契约（入参 `{ task_id }`、状态机）在组件层验证；如需完整覆盖，应另建 Deno 测试工程并使用 mock 上游。
-3. **JWT 与任务归属校验**：Edge Functions 仍以 `--no-verify-jwt` + service role 运行，知道 URL 即可触发；属于第二批修复项。
+3. **线上部署状态**：源码已加 JWT/归属校验与 `minutes` 唯一迁移，但本机没有 Supabase CLI 凭据，尚未执行 `supabase db push` 与 `supabase functions deploy`；部署前线上仍可能是旧函数。
 
 ## CI
 
