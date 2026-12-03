@@ -1,4 +1,5 @@
 import { corsHeaders } from '../_shared/cors.ts'
+import { authenticateRequest } from '../_shared/auth.ts'
 import { createAdminClient } from '../_shared/supabaseClient.ts'
 
 // 与前端 2 分钟音频上限匹配：最多轮询 26 次 × 5 秒 ≈ 130 秒，
@@ -13,6 +14,7 @@ Deno.serve(async (req) => {
   }
 
   let taskId: string | null = null
+  let userId: string | null = null
 
   try {
     // 1. 解析前端传来的 task_id（只解析一次，catch 里直接复用）
@@ -22,6 +24,13 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: 'task_id is required' }, 400)
     }
 
+    // 先校验调用者身份；service role 会绕过 RLS，必须显式做归属校验
+    const auth = await authenticateRequest(req)
+    if ('error' in auth) {
+      return jsonResponse({ error: 'unauthorized' }, 401)
+    }
+    userId = auth.userId
+
     console.log(`[transcribe] 开始处理任务: ${taskId}`)
 
     const supabase = createAdminClient()
@@ -29,13 +38,22 @@ Deno.serve(async (req) => {
       .from('tasks')
       .select('audio_storage_path, language, speaker_separation, status')
       .eq('id', taskId)
-      .single()
+      .eq('user_id', userId)
+      .maybeSingle()
 
-    if (taskErr || !task) {
-      throw new Error(`任务不存在或读取失败: ${taskErr?.message}`)
+    if (taskErr) {
+      throw new Error(`任务读取失败: ${taskErr.message}`)
+    }
+    if (!task) {
+      return jsonResponse({ error: 'task not found' }, 404)
     }
     if (!task.audio_storage_path) {
       throw new Error('该任务未上传音频文件')
+    }
+    // 即使用户拥有该任务，也只能读取自己目录下的音频对象；
+    // 防止通过伪造 audio_storage_path 让 service role 为他人音频生成签名 URL。
+    if (!task.audio_storage_path.startsWith(`${userId}/`)) {
+      return jsonResponse({ error: 'forbidden' }, 403)
     }
     if (task.status !== 'queued') {
       return jsonResponse({ error: '任务已在处理中或状态不允许重新识别', task_id: taskId }, 409)
@@ -51,6 +69,7 @@ Deno.serve(async (req) => {
         updated_at: new Date().toISOString(),
       })
       .eq('id', taskId)
+      .eq('user_id', userId)
       .eq('status', 'queued')
       .select('id')
 
@@ -125,6 +144,7 @@ Deno.serve(async (req) => {
         .from('tasks')
         .update({ progress, updated_at: new Date().toISOString() })
         .eq('id', taskId)
+        .eq('user_id', userId)
         .neq('status', 'cancelled')
         .select('id')
 
@@ -157,6 +177,7 @@ Deno.serve(async (req) => {
       .from('tasks')
       .select('status')
       .eq('id', taskId)
+      .eq('user_id', userId)
       .single()
     if (current?.status === 'cancelled') {
       return jsonResponse({ error: '任务已取消', task_id: taskId }, 409)
@@ -215,6 +236,7 @@ Deno.serve(async (req) => {
         updated_at: new Date().toISOString(),
       })
       .eq('id', taskId)
+      .eq('user_id', userId)
       .neq('status', 'cancelled')
       .select('id')
 
@@ -235,7 +257,7 @@ Deno.serve(async (req) => {
     console.error('[transcribe] 错误:', message)
 
     // 出错时把任务状态标记为 failed；任务已取消则不改
-    if (taskId) {
+    if (taskId && userId) {
       try {
         const supabase = createAdminClient()
         await supabase
@@ -246,6 +268,7 @@ Deno.serve(async (req) => {
             updated_at: new Date().toISOString(),
           })
           .eq('id', taskId)
+          .eq('user_id', userId)
           .neq('status', 'cancelled')
       } catch (_) {
         // 忽略清理时的错误

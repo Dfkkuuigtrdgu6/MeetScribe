@@ -221,5 +221,6 @@ export async function getPrivateAudioUrl(storagePath: string | null | undefined)
 
 export async function removePrivateAudio(storagePath: string | null | undefined): Promise<void> {
   if (!storagePath) return
-  await supabase.storage.from(AUDIO_BUCKET).remove([storagePath])
+  const { error } = await supabase.storage.from(AUDIO_BUCKET).remove([storagePath])
+  if (error) throw new Error(error.message || '音频删除失败')
 }

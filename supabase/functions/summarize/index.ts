@@ -1,4 +1,5 @@
 import { corsHeaders } from '../_shared/cors.ts'
+import { authenticateRequest } from '../_shared/auth.ts'
 import { createAdminClient } from '../_shared/supabaseClient.ts'
 
 const SYSTEM_PROMPT = `你是一位专业的会议纪要助手。用户会给你一段音频转录文本（可能是会议、访谈、播客或任何口语内容）。请你分析内容，提炼出结构化纪要，并**严格**按照以下 JSON 格式返回，不要输出任何 JSON 以外的文字：
@@ -32,6 +33,7 @@ Deno.serve(async (req) => {
   }
 
   let taskId: string | null = null
+  let userId: string | null = null
 
   try {
     // 请求体只解析一次，catch 里直接复用 taskId
@@ -41,6 +43,13 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: 'task_id is required' }, 400)
     }
 
+    // 先校验调用者身份；service role 会绕过 RLS，必须显式做归属校验
+    const auth = await authenticateRequest(req)
+    if ('error' in auth) {
+      return jsonResponse({ error: 'unauthorized' }, 401)
+    }
+    userId = auth.userId
+
     console.log(`[summarize] 开始处理任务: ${taskId}`)
     const supabase = createAdminClient()
 
@@ -49,10 +58,14 @@ Deno.serve(async (req) => {
       .from('tasks')
       .select('status')
       .eq('id', taskId)
-      .single()
+      .eq('user_id', userId)
+      .maybeSingle()
 
-    if (taskErr || !task) {
-      throw new Error(`任务不存在或读取失败: ${taskErr?.message}`)
+    if (taskErr) {
+      throw new Error(`任务读取失败: ${taskErr.message}`)
+    }
+    if (!task) {
+      return jsonResponse({ error: 'task not found' }, 404)
     }
     if (task.status === 'cancelled') {
       return jsonResponse({ error: '任务已取消', task_id: taskId }, 409)
@@ -86,6 +99,7 @@ Deno.serve(async (req) => {
       .from('tasks')
       .update({ progress: 80, current_step: 'summarizing', updated_at: new Date().toISOString() })
       .eq('id', taskId)
+      .eq('user_id', userId)
       .neq('status', 'cancelled')
       .select('id')
 
@@ -143,22 +157,22 @@ Deno.serve(async (req) => {
       .from('tasks')
       .select('status')
       .eq('id', taskId)
+      .eq('user_id', userId)
       .single()
     if (current?.status === 'cancelled') {
       return jsonResponse({ error: '任务已取消', task_id: taskId }, 409)
     }
 
-    // 8. 先删旧的纪要（支持重试），再写入
-    await supabase.from('minutes').delete().eq('task_id', taskId)
-    const { error: insertErr } = await supabase.from('minutes').insert({
+    // 8. 以 task_id 为唯一键幂等写入（迁移中已加唯一索引），避免并发产生重复纪要
+    const { error: upsertErr } = await supabase.from('minutes').upsert({
       task_id: taskId,
       summary: summaryText,
       key_points: keyPoints,
       todos,
       decisions,
-    })
-    if (insertErr) {
-      throw new Error(`写入纪要失败: ${insertErr.message}`)
+    }, { onConflict: 'task_id' })
+    if (upsertErr) {
+      throw new Error(`写入纪要失败: ${upsertErr.message}`)
     }
 
     // 9. 更新 tasks 表：任务完成；已取消则回滚为未完成状态，不覆盖 cancelled
@@ -173,6 +187,7 @@ Deno.serve(async (req) => {
         updated_at: new Date().toISOString(),
       })
       .eq('id', taskId)
+      .eq('user_id', userId)
       .neq('status', 'cancelled')
       .select('id')
 
@@ -196,7 +211,7 @@ Deno.serve(async (req) => {
     console.error('[summarize] 错误:', message)
 
     // 出错时把任务状态标记为 failed；任务已取消则不改
-    if (taskId) {
+    if (taskId && userId) {
       try {
         const supabase = createAdminClient()
         await supabase
@@ -207,6 +222,7 @@ Deno.serve(async (req) => {
             updated_at: new Date().toISOString(),
           })
           .eq('id', taskId)
+          .eq('user_id', userId)
           .neq('status', 'cancelled')
       } catch (_) {
         // 忽略清理时的错误

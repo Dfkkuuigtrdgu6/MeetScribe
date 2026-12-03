@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import TaskListView from '../../src/views/TaskListView.vue'
-import { installTables } from '../helpers/fakeSupabase'
+import { installStorage, installTables } from '../helpers/fakeSupabase'
 import { makeProject, makeTask } from '../helpers/fixtures'
 import { readBlob } from '../helpers/blob'
 import { mountWithRouter } from '../helpers/mountWithRouter'
@@ -25,11 +25,12 @@ function buildTasks() {
   })
 }
 
-async function mountList(tables: Record<string, any>) {
+async function mountList(tables: Record<string, any>, storageOverrides: Record<string, any> = {}) {
   const calls = installTables(tables)
+  const storage = installStorage(storageOverrides)
   const { wrapper, router } = await mountWithRouter(TaskListView, {}, '/tasks')
   await flushPromises()
-  return { wrapper, router, calls }
+  return { wrapper, router, calls, storage }
 }
 
 describe('TaskListView', () => {
@@ -133,14 +134,43 @@ describe('TaskListView', () => {
     expect((wrapper.vm as any).tasks).toHaveLength(12)
   })
 
-  it('删除成功后本地移除任务', async () => {
-    const { wrapper } = await mountList({
+  it('删除成功后本地移除任务并清理私有音频', async () => {
+    const { wrapper, storage } = await mountList({
       tasks: { data: buildTasks(), error: null },
       projects: { data: projects, error: null },
     })
 
     await (wrapper.vm as any).deleteTask('t0')
     expect((wrapper.vm as any).tasks).toHaveLength(11)
+    expect(storage.remove).toHaveBeenCalledWith(['u1/meeting.mp3'])
+    expect(window.alert).not.toHaveBeenCalled()
+  })
+
+  it('音频清理失败时仍删除任务记录并提示用户', async () => {
+    const { wrapper } = await mountList(
+      {
+        tasks: { data: buildTasks(), error: null },
+        projects: { data: projects, error: null },
+      },
+      { remove: vi.fn().mockResolvedValue({ data: null, error: { message: 'storage denied' } }) },
+    )
+
+    await (wrapper.vm as any).deleteTask('t0')
+    expect((wrapper.vm as any).tasks).toHaveLength(11)
+    expect(window.alert).toHaveBeenCalledWith(expect.stringContaining('音频文件清理失败'))
+  })
+
+  it('批量删除按每个任务清理音频并汇总失败项', async () => {
+    const { wrapper, storage } = await mountList({
+      tasks: { data: buildTasks(), error: null },
+      projects: { data: projects, error: null },
+    })
+
+    await wrapper.find('thead .check-btn').trigger('click')
+    await (wrapper.vm as any).batchDelete()
+    expect((wrapper.vm as any).tasks).toHaveLength(2)
+    expect(storage.remove).toHaveBeenCalledTimes(10)
+    expect(window.alert).not.toHaveBeenCalled()
   })
 
   it('加载失败展示可重试的错误态', async () => {
