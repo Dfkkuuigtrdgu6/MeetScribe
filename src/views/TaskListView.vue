@@ -383,6 +383,11 @@ onMounted(loadData)
 </template>
 
 <style scoped>
+button:focus-visible {
+  outline: 3px solid var(--color-primary-500);
+  outline-offset: 2px;
+}
+
 .task-list-page {
   padding: 32px 40px;
   max-width: 1200px;
