@@ -831,7 +831,7 @@ onUnmounted(() => {
           <div v-if="activeTab === 'todos'" class="tab-pane">
             <div v-if="editMode" class="edit-list">
               <div v-for="todo in editTodos" :key="todo.id" class="todo-edit-item">
-                <button class="todo-check" type="button" :aria-label="`${todo.done ? '标记未完成' : '标记完成'}：${todo.text}`" :aria-pressed="todo.done" @click="todo.done = !todo.done">
+                <button class="todo-check" type="button" :aria-label="`待办完成状态：${todo.text}`" :aria-pressed="todo.done" @click="todo.done = !todo.done">
                   <component :is="todo.done ? CheckSquare : Square" :size="16" />
                 </button>
                 <input v-model="todo.text" type="text" class="edit-input" placeholder="任务描述" />
@@ -892,6 +892,12 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+button:focus-visible,
+.volume-slider:focus-visible {
+  outline: 3px solid var(--color-primary-500);
+  outline-offset: 3px;
+}
+
 .detail-page {
   padding: 0 32px 32px;
   max-width: 1400px;
