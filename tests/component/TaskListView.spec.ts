@@ -110,6 +110,25 @@ describe('TaskListView', () => {
     expect((wrapper.vm as any).selectedIds.size).toBe(0)
   })
 
+  it('跨页选择后可以一键清空，并为图标操作提供任务名称', async () => {
+    const { wrapper } = await mountList({
+      tasks: { data: buildTasks(), error: null },
+      projects: { data: projects, error: null },
+    })
+
+    await wrapper.find('thead .check-btn').trigger('click')
+    await wrapper.find('button[aria-label="下一页"]').trigger('click')
+    await wrapper.find('thead .check-btn').trigger('click')
+    expect((wrapper.vm as any).selectedIds.size).toBe(12)
+    expect(wrapper.find('.selected-count').text()).toContain('12')
+    const rowTitle = wrapper.find('.data-table tbody tr .task-title-cell').text()
+    expect(wrapper.find('.data-table tbody tr .action-btn').attributes('aria-label')).toBe(`查看${rowTitle}`)
+
+    await wrapper.findAll('.batch-btn').find(b => b.text() === '取消选择')!.trigger('click')
+    expect((wrapper.vm as any).selectedIds.size).toBe(0)
+    expect(wrapper.find('.batch-actions').exists()).toBe(false)
+  })
+
   it('取消处理会把状态写为 cancelled 而不是 completed', async () => {
     const tasks = buildTasks()
     const { wrapper, calls } = await mountList({
