@@ -84,6 +84,20 @@ describe('TaskDetailView', () => {
     expect(update?.args[0].todos[0].done).toBe(true)
   })
 
+  it('播放和待办按钮提供名称，待办状态随点击更新', async () => {
+    const { wrapper } = await mountDetail()
+    expect(wrapper.find('.ctrl-btn.play').attributes('aria-label')).toBe('播放音频')
+    expect(wrapper.find('input.volume-slider').attributes('aria-label')).toBe('音量')
+
+    await wrapper.findAll('.tab-btn').find(b => b.text() === '待办')!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text().includes('编辑'))!.trigger('click')
+    const button = wrapper.find('.todo-check')
+    expect(button.attributes('aria-label')).toContain('完成开发')
+    expect(button.attributes('aria-pressed')).toBe('false')
+    await button.trigger('click')
+    expect(button.attributes('aria-pressed')).toBe('true')
+  })
+
   it('转写搜索按关键字过滤', async () => {
     const { wrapper } = await mountDetail()
     ;(wrapper.vm as any).searchInTranscript = '预算'
