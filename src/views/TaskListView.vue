@@ -43,8 +43,8 @@ const pageSize = 10
 
 const filteredTasks = computed(() => {
   let result = [...tasks.value]
-  if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase()
+  const q = searchQuery.value.trim().toLowerCase()
+  if (q) {
     result = result.filter(t =>
       t.title.toLowerCase().includes(q) ||
       (t.summary_preview || '').toLowerCase().includes(q)
@@ -98,6 +98,10 @@ function toggleSelectAll() {
   } else {
     pagedTasks.value.forEach(t => selectedIds.value.add(t.id))
   }
+}
+
+function clearSelection() {
+  selectedIds.value.clear()
 }
 
 async function deleteTask(id: string) {
@@ -329,19 +333,19 @@ onMounted(loadData)
             <td class="col-date">{{ formatDateTime(task.created_at) }}</td>
             <td>
               <div class="action-btns">
-                <button class="action-btn" title="查看" @click="router.push(`/tasks/${task.id}`)">
+                <button class="action-btn" type="button" :aria-label="`查看${task.title}`" title="查看" @click="router.push(`/tasks/${task.id}`)">
                   <Eye :size="15" />
                 </button>
-                <button class="action-btn" title="导出" @click="exportTask(task)">
+                <button class="action-btn" type="button" :aria-label="`导出${task.title}`" title="导出" @click="exportTask(task)">
                   <Download :size="15" />
                 </button>
-                <button v-if="task.status === 'failed'" class="action-btn" title="重新处理" @click="reprocess(task.id)">
+                <button v-if="task.status === 'failed'" class="action-btn" type="button" :aria-label="`重新处理${task.title}`" title="重新处理" @click="reprocess(task.id)">
                   <RotateCcw :size="15" />
                 </button>
-                <button v-if="['queued','uploading','transcribing','segmenting','summarizing'].includes(task.status)" class="action-btn" title="取消" @click="cancelTask(task.id)">
+                <button v-if="['queued','uploading','transcribing','segmenting','summarizing'].includes(task.status)" class="action-btn" type="button" :aria-label="`取消${task.title}`" title="取消" @click="cancelTask(task.id)">
                   <XCircle :size="15" />
                 </button>
-                <button class="action-btn danger" title="删除" @click="deleteTask(task.id)">
+                <button class="action-btn danger" type="button" :aria-label="`删除${task.title}`" title="删除" @click="deleteTask(task.id)">
                   <Trash2 :size="15" />
                 </button>
               </div>
@@ -355,6 +359,7 @@ onMounted(loadData)
     <div class="table-footer">
       <div class="batch-actions" v-if="selectedIds.size > 0">
         <span class="selected-count">已选 {{ selectedIds.size }} 项</span>
+        <button class="batch-btn" type="button" @click="clearSelection">取消选择</button>
         <button class="batch-btn" @click="batchExport">
           <Download :size="14" />
           批量导出
