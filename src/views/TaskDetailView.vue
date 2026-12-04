@@ -631,7 +631,7 @@ onUnmounted(() => {
     <div v-if="saveError" class="save-error" role="alert">
       <AlertCircle :size="16" />
       <span>{{ saveError }}</span>
-      <button class="save-error-close" @click="saveError = ''">
+      <button class="save-error-close" type="button" aria-label="关闭保存错误提示" @click="saveError = ''">
         <X :size="14" />
       </button>
     </div>
@@ -661,13 +661,13 @@ onUnmounted(() => {
         </div>
 
         <div class="player-controls">
-          <button class="ctrl-btn" @click="seek(-10)">
+          <button class="ctrl-btn" type="button" aria-label="后退 10 秒" @click="seek(-10)">
             <Rewind :size="18" />
           </button>
-          <button class="ctrl-btn play" @click="togglePlay">
+          <button class="ctrl-btn play" type="button" :aria-label="isPlaying ? '暂停音频' : '播放音频'" @click="togglePlay">
             <component :is="isPlaying ? Pause : Play" :size="22" />
           </button>
-          <button class="ctrl-btn" @click="seek(10)">
+          <button class="ctrl-btn" type="button" aria-label="前进 10 秒" @click="seek(10)">
             <FastForward :size="18" />
           </button>
         </div>
@@ -680,6 +680,7 @@ onUnmounted(() => {
               :key="rate"
               class="speed-btn"
               :class="{ active: playbackRate === rate }"
+              :aria-pressed="playbackRate === rate"
               @click="setPlaybackRate(rate)"
             >{{ rate }}x</button>
           </div>
@@ -689,6 +690,7 @@ onUnmounted(() => {
           <Volume2 :size="16" class="ctrl-label" />
           <input
             type="range"
+            aria-label="音量"
             min="0"
             max="1"
             step="0.05"
@@ -728,10 +730,10 @@ onUnmounted(() => {
         <div class="panel-header">
           <h3 class="panel-title">转写文本</h3>
           <div class="transcript-actions">
-            <button class="mini-btn" @click="showSearch = !showSearch">
+            <button class="mini-btn" type="button" :aria-label="showSearch ? '关闭转写搜索' : '打开转写搜索'" :aria-expanded="showSearch" @click="showSearch = !showSearch">
               <Search :size="14" />
             </button>
-            <button class="mini-btn" @click="copyAllText">
+            <button class="mini-btn" type="button" aria-label="复制全部转写文本" @click="copyAllText">
               <Copy :size="14" />
             </button>
           </div>
@@ -739,8 +741,8 @@ onUnmounted(() => {
 
         <div v-if="showSearch" class="search-bar">
           <Search :size="14" class="search-icon" />
-          <input v-model="searchInTranscript" type="text" placeholder="在转写中搜索..." />
-          <button class="mini-btn" @click="searchInTranscript = ''">
+          <input v-model="searchInTranscript" type="text" aria-label="搜索转写文本" placeholder="在转写中搜索..." />
+          <button class="mini-btn" type="button" aria-label="清空转写搜索" @click="searchInTranscript = ''">
             <X :size="14" />
           </button>
         </div>
@@ -809,7 +811,7 @@ onUnmounted(() => {
               <div v-for="(point, i) in editKeyPoints" :key="point.id" class="edit-list-item">
                 <span class="list-bullet">{{ i + 1 }}.</span>
                 <input v-model="point.text" type="text" class="edit-input" placeholder="输入要点" />
-                <button class="list-remove" @click="removeKeyPoint(point.id)"><Trash2 :size="14" /></button>
+                <button class="list-remove" type="button" :aria-label="`删除要点：${point.text}`" @click="removeKeyPoint(point.id)"><Trash2 :size="14" /></button>
               </div>
               <button class="add-btn" @click="addKeyPoint">
                 <Plus :size="14" />
@@ -829,13 +831,13 @@ onUnmounted(() => {
           <div v-if="activeTab === 'todos'" class="tab-pane">
             <div v-if="editMode" class="edit-list">
               <div v-for="todo in editTodos" :key="todo.id" class="todo-edit-item">
-                <button class="todo-check" @click="todo.done = !todo.done">
+                <button class="todo-check" type="button" :aria-label="`${todo.done ? '标记未完成' : '标记完成'}：${todo.text}`" :aria-pressed="todo.done" @click="todo.done = !todo.done">
                   <component :is="todo.done ? CheckSquare : Square" :size="16" />
                 </button>
                 <input v-model="todo.text" type="text" class="edit-input" placeholder="任务描述" />
                 <input v-model="todo.assignee" type="text" class="edit-input small" placeholder="负责人" />
                 <input v-model="todo.due_date" type="text" class="edit-input small" placeholder="截止日期" />
-                <button class="list-remove" @click="removeTodo(todo.id)"><Trash2 :size="14" /></button>
+                <button class="list-remove" type="button" :aria-label="`删除待办：${todo.text}`" @click="removeTodo(todo.id)"><Trash2 :size="14" /></button>
               </div>
               <button class="add-btn" @click="addTodo">
                 <Plus :size="14" />
@@ -868,7 +870,7 @@ onUnmounted(() => {
               <div v-for="dec in editDecisions" :key="dec.id" class="edit-list-item">
                 <span class="list-bullet">-</span>
                 <input v-model="dec.text" type="text" class="edit-input" placeholder="输入决议" />
-                <button class="list-remove" @click="removeDecision(dec.id)"><Trash2 :size="14" /></button>
+                <button class="list-remove" type="button" :aria-label="`删除决议：${dec.text}`" @click="removeDecision(dec.id)"><Trash2 :size="14" /></button>
               </div>
               <button class="add-btn" @click="addDecision">
                 <Plus :size="14" />
